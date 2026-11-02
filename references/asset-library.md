@@ -75,6 +75,9 @@ new assets: [building-assets.md](building-assets.md).
   grey (wheel axis = the bbox extent that differs from the other two; PCA is ambiguous for squat wheels) and have a
   fresh no-context subagent judge CLOSE ENOUGH / NOT. Check the face pattern, not only the OD (a 30A "stretch bore"
   wheel with trapezoid windows was widened where the CAD had arc slots). Not close enough → build a dedicated asset.
+  **Ignore the hub** (owner: "ignore the hubs for wheels as they're not visible anyways"): a solid library hub where
+  the CAD has a bore, an open ring hub or a separate insert is not a mismatch. Tell the judge so in its brief, and judge
+  OD, width, window count and shape and spoke count only (a judge once failed a matching library wheel on its hub).
 - Swerve modules: compare the per-piece result with the library module, in tris and in renders; check the revision by
   the sub-part names inside the module ("Lifted Turret" vs the plain turret) before choosing an asset.
 - Library by default: if the library asset is heavier than the simplified CAD part, keep the library one and show
