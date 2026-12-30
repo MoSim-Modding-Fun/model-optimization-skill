@@ -1,5 +1,7 @@
 # One Phase 1 batch in its own Blender process: open latest checkpoint -> clean the batch's meshes -> save.
 #   blender -b <in.blend> --python phase1_batch.py -- plan.json <batch> <out.blend> <result.json> <render_dir>
+# An <out> that ends in .meshes.blend gets only the cleaned meshes, so batches can run at the same time from the same
+# source; phase1_join.py puts them into the robot (run_phase1.py --jobs).
 import bpy, sys, os, json, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import clean_core as cc
@@ -65,7 +67,10 @@ for m in bpy.data.materials:
     if m.name in diffuse: m.diffuse_color = diffuse[m.name]
 
 t = time.time()
-bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=False)
+if OUT.endswith(".meshes.blend"):
+    bpy.data.libraries.write(OUT, {bpy.data.meshes[u["lead"]] for u in units}, fake_user=True, compress=False)
+else:
+    bpy.ops.wm.save_as_mainfile(filepath=OUT, compress=False)
 out.update({"tris_before": tb, "tris_after": ta, "t_render": round(t_render0 + (time.time() - T0 - t_render0 - t_proc), 1),
             "t_process": round(t_proc, 1), "t_save": round(time.time() - t, 1), "t_total": round(time.time() - T0, 1),
             "peak_rss_mb": cc.peak_rss_mb()})

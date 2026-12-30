@@ -137,6 +137,10 @@ bores), and check that no CAD piece pokes through a library body (motor connecto
 
 ## 6. Colours
 
+The colour step itself is in [colours.md](colours.md). Finishes the library lacks sit in `Materials/RobotMaterials - added
+finishes.blend` (made by `add_finishes.py`), because `RobotMaterials.blend` may come from a newer Blender than yours, and saving
+it from an older one loses data.
+
 - Motors and electronics keep the library's colours. The viewport colour, metallic and roughness are synced from each
   material's Principled BSDF (Unity's FBX import reads only the base colour and ignores metallic, so a white metallic
   "Steel - Machined" shows white). Merge `.001` duplicates (Unity matches materials by name).
@@ -157,6 +161,9 @@ bores), and check that no CAD piece pokes through a library body (motor connecto
   fine in place.
 - The library MK5n contains module-mounting screws and a corner spacer that robots also have as frame hardware
   (duplicates check above); it lacks a corner block some robots have inside the module.
+- All four MAXPlanetary versions were mirror images of the CAD until 2026-12-25 (fixed in the local clone; older clones and robots still have the mirrored mesh): the fit reports a good chamfer (~2.5 mm) while
+  the output flange faces the motor side. For boxy parts compare outside depth maps over all 48 turns, reflections
+  included, and look at both ends; use a mirrored copy (normals flipped) in the robot if only a reflection fits.
 - The 3-stage MAXPlanetary includes an output stage some CAD stacks don't have (a 90° gearbox instead): slide it along
   its axis onto the CAD's input face.
 - The library Kraken X44 / X60 caps have smoothed chamfer normals (a cone-like gradient on the end caps); cosmetic.
@@ -182,3 +189,8 @@ bores), and check that no CAD piece pokes through a library body (motor connecto
   solid where the CAD has a hex bore, which the shaft fills).
 - `MK4n Swerve Module` fits MK4n modules built with REV Through Bore encoder columns (median 0.12–0.18 mm per corner);
   the encoder stays a separate library encoder. Library vs per-piece came out equal (18.3k vs 17.8–18.5k per module).
+- `217-6515 (Falcon 500 Brushless Motor)`: its material slots are OBJECT-linked (to a stale `//Desktop\Asset Library\...`
+  path) and its DATA slots are empty, so a swap arrives with no materials (white in Workbench, default in Unity). Give the
+  swapped mesh DATA materials `Plastic - Grey` / `Steel - Machined` (appended from `Materials/RobotMaterials.blend`) in a
+  post step until the asset is fixed. Its body + shaft stub is 125 mm long: check the front face against the mounting
+  plate (one sat 4 mm out through a side plate).

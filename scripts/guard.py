@@ -15,7 +15,7 @@
 #   --slots 1      [SLOTS]          allow a second heavy job on the machine (2) when RAM allows
 #   --lock-name heavy [LOCK_NAME]   lock file ~/.cache/mosim-<name>.lock (e.g. "git" to serialise git in a shared repo)
 #   --timeout 1200 [TIMEOUT]        kill the job (and everything it started) after this many seconds (exit 124)
-#   [MIN_FREE=15] [MAX_SWAP=40]     start-gate floor (% of RAM left after the cap) and swap ceiling (%): raise /
+#   [MIN_FREE=5]  [MAX_SWAP=40]     start-gate floor (% of RAM left after the cap) and swap ceiling (%): raise /
 #                                   lower them to leave more room for other sessions (never below the defaults)
 #   [YIELD_TO=regex] [YIELD_MIN_MB=500]  the owner's priority session: the job does not start while a process whose
 #                                   command line matches (and uses >= YIELD_MIN_MB resident) runs, and is killed with
@@ -24,7 +24,7 @@
 #
 # 1. Lock: ~/.cache/mosim-heavy.lock (+ .2 with --slots 2), shared with every robot session on the machine (the same
 #    files the older bash guard used, compatible on Linux). Waits up to 2 h, then exits 75.
-# 2. Start gate: waits until available RAM minus the cap stays >= 15 % of total, swap use <= 40 % (Linux: of the swap,
+# 2. Start gate: waits until available RAM minus the cap stays >= 5 % of total, swap use <= 40 % (Linux: of the swap,
 #    zram counts as RAM; macOS: of RAM), and Linux IO pressure <= 50 %. Gives up after 2 h (exit 75).
 # 3. Cap: Linux = own systemd user scope (MemoryMax, MemorySwapMax=0, CPUQuota, nice 15, ionice); Windows = a job object
 #    with a job memory limit (it counts committed memory, a little more than the resident size; allocations past it
@@ -58,7 +58,7 @@ def parse(argv):
          "threads": os.environ.get("THREADS", "8"), "slots": int(os.environ.get("SLOTS", "1")),
          "lock_name": os.environ.get("LOCK_NAME", "heavy"), "timeout": float(os.environ.get("TIMEOUT", "0")),
          # stricter only: a lower floor or a higher swap ceiling than the defaults is ignored
-         "min_free": max(15.0, float(os.environ.get("MIN_FREE", "15"))),
+         "min_free": max(5.0, float(os.environ.get("MIN_FREE", "5"))),  # owner 2026-11-20: 5 % floor (was 15)
          "max_swap": min(40.0, float(os.environ.get("MAX_SWAP", "40"))),
          "yield_to": os.environ.get("YIELD_TO") or None, "yield_min_mb": float(os.environ.get("YIELD_MIN_MB", "500"))}
     if os.environ.get("LOCK") in ("0", "1"):

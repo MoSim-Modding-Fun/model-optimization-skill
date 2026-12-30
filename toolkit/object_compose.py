@@ -8,8 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 SH, FIN = sys.argv[1], sys.argv[2]
 JOBS = int(sys.argv[3]) if len(sys.argv) > 3 else 12
 os.makedirs(FIN, exist_ok=True)
+os.environ.setdefault("MAGICK_THREAD_LIMIT", "1")  # one image per core; otherwise every magick uses all cores and they fight
+ONLY = {int(i) for i in os.environ.get("ONLY", "").split(",") if i}  # shot numbers to redo; every other picture is left as it is
 for f in os.listdir(FIN):
-    if f.endswith((".png", ".jpg")) or f == "index.csv":
+    if not ONLY and (f.endswith((".png", ".jpg")) or f == "index.csv"):
         os.remove(os.path.join(FIN, f))
 meta = json.load(open(os.path.join(SH, "meta.json")))
 # placed copies of each module asset ({asset: n}, counted in the simplified file): module pairs have one object each
@@ -36,8 +38,9 @@ def safe(s):
 
 
 def size(p):
-    return [int(x) for x in subprocess.run(["magick", "identify", "-format", "%w %h", p], capture_output=True,
-                                           text=True, check=True).stdout.split()]
+    with open(p, "rb") as f:  # PNG header: width and height
+        h = f.read(24)
+    return [int.from_bytes(h[16:20], "big"), int.from_bytes(h[20:24], "big")]
 
 
 jobs, rows = [], []
@@ -53,7 +56,7 @@ for n, m in enumerate(order, 1):
         out = os.path.join(FIN, f"{oid} - {safe(name)} - view {k}.jpg")
         files.append(os.path.basename(out))
         jobs.append((oid, name, m, k, b, a, out))
-    rows.append({"id": oid, "name": name, "objects": " | ".join(m["objects"]), "method": METHOD.get(m["method"], m["method"]),
+    rows.append({"id": oid, "name": name, **({"finishes": " | ".join(m.get("finishes", []))} if any(x.get("finishes") for x in meta) else {}), "objects": " | ".join(m["objects"]), "method": METHOD.get(m["method"], m["method"]),
                  "copies": m["count"], "tris_cad_each": m["tris_before"], "tris_simplified_each": m["tris_after"],
                  "tris_simplified_all_copies": m["tris_after"] * m["count"],
                  "review": "; ".join(m["review"]), "files": " | ".join(files)})
@@ -70,23 +73,29 @@ def compose(j):
     l2 = (f"{METHOD.get(m['method'], m['method'])}   ·   {copies}   ·   CAD {m['tris_before']:,} tris  ->  {m['tris_after']:,} tris"
           f" each   ·   view {k} of {NV}: {VIEW_NAME.get(k, k)}{rev}").replace("%", "%%")
 
+    fin = m.get("finishes") or []
+    l3 = ("Finish: " + ", ".join(fin[:4]) + (f" + {len(fin) - 4} more" if len(fin) > 4 else "")).replace("%", "%%") if fin else ""
+
     def panel(src, label):
         return ["(", src, "-background", BG, "-flatten", "-gravity", "NorthWest", "-fill", "#f0f0f0", "-undercolor", "#00000080",
                 "-font", BOLD, "-pointsize", str(fs), "-annotate", "+12+10", f" {label} ", ")"]
     gap = ["(", "-size", f"{w}x6" if stack else f"6x{h}", "xc:#e8e8e8", ")"]
     body = panel(b, f"CAD (original)  {m['tris_before']:,} tris") + gap + panel(a, f"Simplified  {m['tris_after']:,} tris")
     W = w if stack else 2 * w + 6
-    bar_h = int(fs * 3.6)
+    bar_h = int(fs * (4.8 if l3 else 3.6))
     cmd = ["magick", "(", "-size", f"{W}x{bar_h}", f"xc:{BAR}", "-gravity", "NorthWest", "-fill", "#ffffff", "-font", BOLD,
            "-pointsize", str(int(fs * 1.25)), "-annotate", f"+16+{int(fs * 0.35)}", l1,
            "-fill", "#ffb347" if m["review"] else "#c8c8c8", "-font", FONT, "-pointsize", str(int(fs * 0.85)),
-           "-annotate", f"+16+{int(fs * 2.1)}", l2, ")",
+           "-annotate", f"+16+{int(fs * 2.1)}", l2,
+           *(["-fill", "#c8c8c8", "-annotate", f"+16+{int(fs * 3.3)}", l3] if l3 else []), ")",
            "(", *body, ("-append" if stack else "+append"), ")", "-append",
            "-quality", "92", "-sampling-factor", "4:4:4", out]
     subprocess.run(cmd, check=True)
     return out
 
 
+if ONLY:
+    jobs = [j for j in jobs if j[2]["i"] in ONLY]
 LIMIT = int(os.environ.get("LIMIT", 0))  # test: compose only the first N images
 with ThreadPoolExecutor(JOBS) as ex:
     done = list(ex.map(compose, jobs[:LIMIT] if LIMIT else jobs))
