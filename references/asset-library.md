@@ -137,8 +137,9 @@ bores), and check that no CAD piece pokes through a library body (motor connecto
 
 ## 6. Colours
 
-The colour step itself is in [colours.md](colours.md). Finishes the library lacks sit in `Materials/RobotMaterials - added
-finishes.blend` (made by `add_finishes.py`), because `RobotMaterials.blend` may come from a newer Blender than yours, and saving
+The colour step itself is in [colours.md](colours.md). Finishes the library lacks are in `finishes.json` (`extra`), and the colour
+step makes them itself. `add_finishes.py` can also write them to a file beside the library's own (`Materials/RobotMaterials - added
+finishes.blend`; not in the shared library as of 2026-12-30), because `RobotMaterials.blend` may come from a newer Blender than yours, and saving
 it from an older one loses data.
 
 - Motors and electronics keep the library's colours. The viewport colour, metallic and roughness are synced from each
@@ -161,7 +162,7 @@ it from an older one loses data.
   fine in place.
 - The library MK5n contains module-mounting screws and a corner spacer that robots also have as frame hardware
   (duplicates check above); it lacks a corner block some robots have inside the module.
-- All four MAXPlanetary versions were mirror images of the CAD until 2026-12-25 (fixed in the local clone; older clones and robots still have the mirrored mesh): the fit reports a good chamfer (~2.5 mm) while
+- All four MAXPlanetary versions were mirror images of the CAD (found 2026-12-25; the fix is not in the shared library as of 2026-12-30, and robots built before it have the mirrored mesh): the fit reports a good chamfer (~2.5 mm) while
   the output flange faces the motor side. For boxy parts compare outside depth maps over all 48 turns, reflections
   included, and look at both ends; use a mirrored copy (normals flipped) in the robot if only a reflection fits.
 - The 3-stage MAXPlanetary includes an output stage some CAD stacks don't have (a 90° gearbox instead): slide it along

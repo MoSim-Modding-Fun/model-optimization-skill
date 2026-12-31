@@ -80,8 +80,9 @@ def answer(work, text, rep=None):
     for g in R["groups"]:
         names.setdefault(g["part"], []).append(g["n"])
     new, bad = [], []
-    # "12 is red, 14 and 15 are black": every run of numbers owns the words up to the next number
-    for m in re.finditer(r"((?:#?\d+(?:\s*(?:-|to)\s*\d+)?(?:\s*(?:,|&|and|\+)\s*(?=#?\d))?\s*)+)(?:is|are|=|:|should be|->)?\s*([^\d;]+?)(?=[,;.]?\s*(?:and\s+)?#?\d|[;.\n]|$)", text, re.I):
+    # "12 is red, 14 and 15 are black": every run of numbers owns the words up to the next number ("3d" in "black 3d print" is a word)
+    N = r"#?\d+(?![\da-z])"
+    for m in re.finditer(rf"((?:{N}(?:\s*(?:-|to)\s*{N})?(?:\s*(?:,|&|and|\+)\s*(?={N}))?\s*)+)(?:is|are|=|:|should be|->)?\s*((?:[^\d;]|\d+[a-z])+?)(?=[,;.]?\s*(?:and\s+)?{N}|[;.\n]|$)", text, re.I):
         nums = []
         for a, b in re.findall(r"(\d+)(?:\s*(?:-|to)\s*(\d+))?", m[1]):
             nums += range(int(a), int(b or a) + 1)

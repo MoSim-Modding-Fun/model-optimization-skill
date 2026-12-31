@@ -38,12 +38,12 @@ KEYED = {"FORCE_METHOD", "DECIMATE_RATIO", "LATHE_TOL_MM", "PLATE_TOL", "LATHE_I
          "WHEEL_SECTION", "EYEBOLTS", "SPRINGS", "ROUND_EXTRA", "DECIMATE_KEEP_HOLES", "NORMALS_PARITY", "TUBE_FILL_IRREGULAR",
          "NO_FLOOR_OCCLUSION", "LIB_CAD_COLOURS"}
 # settings only the main process uses, after or outside planning (it does that work again on every run), or that are
-# already in the scene hash (the welded, prepared meshes; the groups; the clear parts; the head-cylinder set)
+# already in the scene hash (the welded, prepared meshes; the groups; the clear parts)
 MAIN_ONLY = {"LIB_RULES", "LIB_ASSEMBLIES", "LIB_EMPTY_IDENTITY", "LIB_IDENTITY", "LIB_IDENTITY_MOTORS", "LIB_COMBOS",
              "LIMELIGHT_PARTS", "LIB_FLIP", "LIB_NUDGE_MM", "LIB_MAX_MM", "LIB_EXACT_FIT", "LIB_EXACT_TOL_MM", "LIB_KEEP_HEAVIER",
              "LIB_ABSORB", "KRAKEN_ASSET", "KRAKEN_CAP", "SHADE_EXTRA", "SHADE_SKIP", "SHADE_LATHE", "DISSOLVE_DEG_PARTS",
              "LATHE_DISSOLVE_DEG", "REVIEW_AFTER", "EXTRA_HIDDEN", "EXTRA_DUPLICATES", "EXTRA_BARELY", "MESH_PREP", "PRE_WELD_M",
-             "EXPLODE", "VIEWS", "COLOURS", "SEE_THROUGH_GROUPS", "FLOOR_Z", "HEAD_CYL_NO_OCCLUDE"}
+             "EXPLODE", "VIEWS", "COLOURS", "SEE_THROUGH_GROUPS", "FLOOR_Z"}
 RESULTS = ("part", "group_of", "is_tube", "is_chain", "is_belt")  # functions: what they answer for the part counts
 STATE = ("DUP", "HID_A", "HID_B", "BARELY", "REPLACED", "ASM_TARGET")
 LIGHT = 400_000  # work (tris + 3000 per part) the main process does itself instead of starting workers

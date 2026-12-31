@@ -13,8 +13,9 @@
 #          --classic (old single-process code, to compare)   --plan (print the size it would use, start nothing)
 #
 # Memory: one worker's need is taken from the last run of that step on this robot (cache/mem.json), else from the size
-# of the file; the job asks for what is free minus the 10 % the guard's watchdog wants, at most --max-gb, and starts as many workers as
-# fit. It never waits for memory it can do without: with little free it runs fewer workers, down to one process.
+# of the file; the job asks for what is free minus the share the guard keeps free (MIN_FREE, 15 %), at most --max-gb, and
+# starts as many workers as fit. It never waits for memory it can do without: with little free it runs fewer workers, down
+# to one process; the guard waits only when even that one does not fit.
 # Robot-specific steps are picked up from the work dir when they exist: post.py (blender script: in = phase3.blend, args
 # -- <out.blend>), colours.json (colour.py), assemble.py, patch.py, and steps.json for toolkit steps between the pipeline
 # and implode.py, in order: [["module_fit.py", "place", "{W}/frames.json", "{out}", "{O}/modules.json"],
@@ -80,7 +81,8 @@ def learn(work, step, logs):
 def size(work, step, blend, most, a):
     """(workers, cap in GB) for this step with the memory that is free now."""
     m = sysmem.mem()
-    free = m["available"] / GB - 0.10 * m["total"] / GB - 0.4  # the guard's watchdog stops jobs below 10 % free
+    keep = max(15.0, float(os.environ.get("MIN_FREE", "15"))) / 100  # the guard's start gate: it waits for this much left over
+    free = m["available"] / GB - keep * m["total"] / GB - 0.4
     if m["commit_limit"]:
         free = min(free, 0.95 * (m["commit_limit"] - m["commit_used"]) / GB)
     top = min(free, a.max_gb)
@@ -90,7 +92,8 @@ def size(work, step, blend, most, a):
     lead = 1.8 * per if step in ("plan", "pipeline") else 0.0  # the main process also holds the swapped scene
     n = int((top - lead) / per)
     n = max(0, min(n, most, a.jobs or most))
-    return n, round(max(2.0, min(top, lead + max(n, 1) * per * 1.1 + 0.5)), 1), round(per, 2)
+    one = min(a.max_gb, (lead or per) * 1.1 + 0.5)  # what one process needs: with less free the guard waits, instead of a job dying at its cap
+    return n, round(max(2.0, one, min(top, lead + max(n, 1) * per * 1.1 + 0.5)), 1), round(per, 2)
 
 
 # ------------------------------------------------------------------ processes
@@ -209,6 +212,8 @@ def do_pipeline(a, w, n):
     o = os.path.join(w, a.run)
     if os.path.exists(os.path.join(o, "run.done")) and not a.force:
         fail(f"{o} already holds a finished run; pick another run name (or --force)")
+    if os.path.isdir(o) and os.listdir(o) and not os.path.exists(os.path.join(o, "pipeline.log")):
+        fail(f"{o} is not a run folder and would be deleted; pick another run name")
     shutil.rmtree(o, ignore_errors=True)
     os.makedirs(o)
     env = {}
@@ -373,6 +378,8 @@ def main():
             ap.error(f"unknown step {s}; one of {', '.join(STEPS)}")
         if s in ("pipeline", "colour", "qa", "shots") and not a.run:
             ap.error(f"{s} needs a run name")
+        if a.run and not re.fullmatch(r"[\w-][\w.-]*", a.run):
+            ap.error(f"{a.run!r} is not a run name: one folder name inside the work dir, no path")
         if s == "shots" and not a.extra:
             ap.error("shots needs the folder for the finished images")
     if steps != ["cleanup"] and not a.robot:

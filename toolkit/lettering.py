@@ -1,9 +1,9 @@
-# Raised lettering on bumpers (or any panel): any text, any font, on flat or curved faces. colour.py calls letter() for
+# Raised lettering on bumpers (or any panel): any text, in the robot's own font, on flat or curved faces. colour.py calls letter() for
 # every entry of "bumpers": {"text": [...]} in the robot's colour list; a spec:
 #   {"text": "1234", "side": "front" | "back" | "left" | "right" | "+x" | "-y" ...,      side in the file's own axes, or
 #    "front": "-y", "up": "+z",                      which way the robot faces in this file (default front -y, up +z)
 #    "height": 90, "width": 400,                     mm; one of them, or both = the text fits inside that box
-#    "font": "<file.ttf | file.otf | outlines.json>",  default a bold sans of this machine; .json = {"A": [[[x, y], ...], ...], ...}
+#    "font": "<file.ttf | file.otf | outlines.json>",  needed: the font the real robot uses, never a stand-in; .json = {"A": [[[x, y], ...], ...], ...}
 #    "bold": 0.0, "slant": 0.0, "spacing": 0.0,      stroke growth (share of the height), lean (0.2 = italic), extra gap
 #    "shift": [0, 0], "raise": 1.6,                  mm along / up from the middle of the face; how far it stands out
 #    "finish": "Bumper Fabric - White", "clear": true}      clear = first cut away raised letters the CAD has there
@@ -123,19 +123,12 @@ def rims(faces):
     return out
 
 
-def bold_font():
-    """A bold sans font file of this machine (event rules want thick strokes), or None = Blender's own thin one."""
-    for f in ("C:/Windows/Fonts/arialbd.ttf", "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-              "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
-              "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
-        if os.path.exists(f):
-            return f
-
-
 def glyphs(spec):
     """[letters] of the text, each a list of loops, laid out along x, unscaled."""
-    text, font = spec["text"], spec.get("font") or bold_font()
-    if font and font.lower().endswith(".json"):
+    text, font = spec["text"], spec.get("font")
+    if not font or not os.path.exists(font):  # owner rule: never a stand-in font
+        raise SystemExit(f"LETTERING PROBLEM: {text!r} needs \"font\", the file of the font the real robot uses" + (f"; {font} not found" if font else ""))
+    if font.lower().endswith(".json"):
         with open(font, encoding="utf-8") as f:
             G = json.load(f)
         out, x = [], 0.0
@@ -151,8 +144,7 @@ def glyphs(spec):
             x += hi - lo + gap * cap
         return out
     cu = bpy.data.curves.new("lettering", 'FONT')
-    if font:
-        cu.font = bpy.data.fonts.load(font)
+    cu.font = bpy.data.fonts.load(font)
     cu.body, cu.resolution_u, cu.offset = text, spec.get("curve_steps", 3), spec.get("bold", 0.0)
     cu.space_character = 1.0 + spec.get("spacing", 0.0)
     cu.fill_mode = 'FRONT' if cu.dimensions == '3D' else 'BOTH'

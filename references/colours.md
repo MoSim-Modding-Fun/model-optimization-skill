@@ -89,7 +89,9 @@ from where the photo was taken and sets both side by side; from 5 matching point
 - Bumpers are often called "Part 8": the script suggests parts of the right size; set `bumpers.match`.
 - `bumpers.text` puts numbers and words on any side (`lettering.py`): letters follow curved fabric, `clear` first cuts away
   the raised letters the CAD has. Use the letter shapes the CAD itself models when there are any (`outlines()`); `font_from()` saves the
-  letters of a finished bumper as a font file beside `colours.json`, so a rerun gives the same lettering.
+  letters of a finished bumper as a font file beside `colours.json`, so a rerun gives the same lettering. Otherwise `font` must be
+  the file of the font the real robot uses: without it the step stops. Never a look-alike font, never letters traced from a picture;
+  ask the team or the owner for the file.
 - Adding numbers the CAD does not have adds triangles: offer it, don't just do it.
 
 ## 7. Showing it to the owner

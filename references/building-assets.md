@@ -137,7 +137,8 @@ Three starting points:
   screws, pins, bearings, connectors and ports left out (a connector pocket as a plain inset). Battery = loft of ONE
   outline with rounded edges; every ring with the same vertex count (separately resampled rings twisted). Wavy loft
   surfaces need a lower final dissolve angle (`DISSOLVE_DEG_PARTS` ~0.5°).
-- **A motor with no library match, from one fused CAD mesh** (`neo2_asset.py`): find the motor axis as the normal of
+- **A motor with no library match, from one fused CAD mesh** (`neo2_asset.py`, NEO 2.0; its finished asset and the one of
+  `wtbe_asset.py` are not in the shared library as of 2026-12-30, so look before you write a `LIB_RULES` line for them): find the motor axis as the normal of
   the biggest flat-face cluster (a PCA extract frame of a round motor came out 16° tilted), the centre by a circle fit
   of the shaft wall; then a hand-built lathe from per-height envelope radii (median of 12 sector maxima, so connectors
   and flange flats don't count), the flange as ONE prism of the exact CAD section's polar envelope (holes filled,
