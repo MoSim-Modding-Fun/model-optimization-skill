@@ -271,10 +271,9 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Library meets library by fit coincidence**: 3 of 8 motors on library swerve modules had their top flush with a
   module face (the CAD had no overlap); the tops tilt ~0.15° from the fit, so a 0.15 mm move left part of one disc
   coplanar: 0.3 mm. Check the motor's other end: moving one up put its shaft end flush with a pinion.
-- **`zfight.py` on the whole CAD runs out of memory on a small cap** (4.8M tris into Python lists passed 3 GB): run it
-  on the result only, then measure just the listed pairs in the CAD with the same rule (a pairs-only baseline script:
-  each pair's objects, area-weighted samples, 0.05 mm / 1.8 deg). `zf_nudge.py` skips objects with a live Decimate;
-  for those pairs nudge the other object (swap a and b), e.g. the plate under a decimated bracket.
+- **`zfight.py` on the whole CAD runs out of memory** (10M tris passed a 3.9 GB cap): run it on the result, then on the CAD
+  with `ZF_RUN=<run.json>`, which loads only the listed objects (`run.py qa` does both). `zf_nudge.py` skips objects with
+  a live Decimate; for those pairs nudge the other object (swap a and b), e.g. the plate under a decimated bracket.
 - **`zfight.py` pairs of 1–3 samples change from run to run** (random samples): confirm with `zf_nudge.py`'s hit count
   or a 3000–6000 sample probe; edge slivers of a few mm² between stacked plates are not worth a fix.
 - **Unity culls back faces; Blender's renders don't**: QA "after" renders with culling.

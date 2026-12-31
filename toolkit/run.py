@@ -285,11 +285,10 @@ def do_qa(a, w, n):
     for f in os.listdir(os.path.join(b, "pairs")):
         shutil.copy2(os.path.join(b, "pairs", f), L("pairs"))
     # checks that don't draw run beside the renders, two at a time
-    zf_cad = os.path.join(b, "zf_cad.json")
     checks = [("verify.py", [os.path.join(w, "orig_names.json"), L("verify.fbx")], "verify.log"),
               ("tfcheck.py", ["check", os.path.join(w, "tf_src.json"), os.path.join(w, "orig_names.json")], "tfcheck.log"),
               ("report.py", [L("report.json"), L("report.csv"), L("totals.json")], "report.log"),
-              ("zfight.py", [L("zf.json"), 200] + ([zf_cad] if os.path.exists(zf_cad) else []), "zf.log"),
+              ("zfight.py", [L("zf.json"), 200], "zf.log"),
               ("hexcheck.py", [os.path.join(w, "exploded.blend"), L("hexcheck.json")], "hexcheck.log"),
               ("flip_backfacing.py", ["-", "@lib"], "flipbf.log"),
               ("compare.py", [os.path.join(w, "cmp", a.run), 1], "cmp.log")]
@@ -324,6 +323,15 @@ def do_qa(a, w, n):
         time.sleep(0.2)
     if sheets.returncode:
         bad.append("make_sheets.py")
+    if os.path.exists(L("zf_cad.json")):
+        os.remove(L("zf_cad.json"))
+    if os.path.exists(L("zf.json")):  # the same pairs in the CAD: what overlaps there too is not the simplification's
+        bl(os.path.join(w, "exploded.blend"), tk("zfight.py"), [L("zf_cad.json"), 200], L("zf_cad.log"), env={"ZF_RUN": L("zf.json")}, code=False).wait()
+    if os.path.exists(L("zf_cad.json")):
+        with open(L("zf_cad.log"), encoding="utf-8", errors="replace") as f:
+            say("z-fights the CAD does not have:", sum(x.startswith("ZF new") for x in f), "pairs, see", L("zf_cad.log"))
+    else:
+        bad.append("zfight.py on the CAD")
     if bad:
         fail("checks that did not finish: " + ", ".join(bad))
     with open(L("qa.done"), "w") as f:
