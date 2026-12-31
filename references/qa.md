@@ -1,6 +1,6 @@
 # QA: proving a simplified robot is right
 
-QA is not "send it to a reviewer". Past robots needed 2–14 review rounds, and the problems that mattered most were
+QA is not "send it to a reviewer". The problems that mattered most were
 found by the session's own look at every pair and by measurement scripts, or not at all by reviewers (broken Unity mesh
 references, an emptied mesh after a restore, a motor 3 mm off its mount, a shaft that came out round). Run the
 automated checks yourself after every run; give reviewers only what needs eyes.
@@ -28,8 +28,8 @@ automated checks yourself after every run; give reviewers only what needs eyes.
    gears decimated with jagged teeth, hex parts lathed round, tubes with no holes, colour stripes on library parts,
    torn thin plates. Full-size images when a tile is too small; downscaled sheets alias into "speckle" that looks like
    z-fighting.
-4. **Fresh reviewers**: `general-purpose` subagents with no session context, in the background, 2–3 per round, each
-   with a slice of the sheets (one reviewer on 28 sheets loses detail; one took 89 min and 749 tool calls until asked to
+4. **Fresh reviewers**, one round once your own pass is clean: 1–2 `general-purpose` subagents with no session context, in
+   the background, each with a slice of the sheets (one reviewer on 28 sheets loses detail; one took 89 min and 749 tool calls until asked to
    "look directly, diff only to confirm"). Brief: section 3. Images and read-only measurements only: no saving files,
    one Blender at a time, write only under `_work/reviewN/`.
 5. **Verify every claim** (section 4) before fixing: about a third of late findings were false positives. Add each
@@ -37,13 +37,18 @@ automated checks yourself after every run; give reviewers only what needs eyes.
    Measure your own "dropped on purpose" notes before they go in the brief too: one said "shallow underside grooves"
    about 5 mm pockets on the top of a ring (the rebuild had lost them); the reviewer measured it and rated it HIGH.
 6. **Fix** with try-scripts on the 1–5 affected parts first (load the file, call the `build.*` function, render it next to
-   the CAD) instead of a 15–45 min full run; patch small changes into the finished file (`patch_final.py`: live Collapse
+   the CAD) instead of a full run (minutes with `run.py`, 15–45 min with `--classic`); patch small changes into the finished file (`patch_final.py`: live Collapse
    ratios, per-piece hex, plug + stepped rebuilds) rather than rerunning: Collapse is not repeatable run to run.
    After a patch, re-render only the changed AFTER tiles (`rerender_pairs.py`) and rebuild the sheets.
-7. Repeat until a round comes back clean (no HIGH, no real MEDIUM). Budget 5+ rounds on a 3M-tri robot: reviewers dig
-   deeper each round, and opening one layer of holes exposes the next.
+7. Then review only what changed since, plus any slice that had a HIGH finding; done when no HIGH and no real MEDIUM is
+   left. Full extra rounds mostly return ever smaller findings; opening a layer of holes is the case that needs a second
+   look at the whole part, because it exposes the next layer.
 
 ## 2. Automated checks after every run (mandatory)
+
+`run.py qa` does verify, tfcheck, report, zfight, hexcheck, flip_backfacing, compare and the sheets. The rest of this table
+is yours to run: `lathedev.py`, `libcheck.py` on every library swap, `capvis.py` on every "holes closed" claim, open edges, back
+faces, round holes, plate caps and the smoothness look.
 
 | Check | How | Why |
 |---|---|---|
@@ -57,6 +62,7 @@ automated checks yourself after every run; give reviewers only what needs eyes.
 | Round holes | wall MID-points of every open round hole ≤ 0.35 mm p95 off the CAD | rim points lie in the face plane: a hole turned into a triangle scored ~0 |
 | Side counts | lathe sides vs the radius tier | |
 | Plate caps | cap AREA per height level vs the CAD | flaps spanning tooth gaps passed every boundary-distance and open-edge check |
+| Lathe / hex rebuilds | `lathedev.py` (two-way surface p95 per rebuilt mesh): the second number (rebuild surface far from the CAD) over ~3 mm flags a non-round part that was lathed; force `decimate` on its mesh key | notched spacers, bolt-hole flanges and a turret ring were revolved into plain cylinders and a bent wheel side-plate into a hex prism; one reviewer round missed most of them |
 | Library swaps | orientation by feature, per-axis bbox, poke-through, `flip_backfacing.py -- - "@lib"`, cap placement (asset-library.md §5) | reviewers caught one upside-down box in three rounds; scripts caught the rest |
 | Materials | no `.001` duplicates, no empty material slots (non-drop-in), no linked libraries, viewport colours synced | empty slots export as empty FBX materials; Unity matches by name |
 | Smoothness | close-ups of every curved part over ~100 mm, CAD vs result, at close range and "a few feet" | reviewers judge shape and tri count; one pushed a ring's ratio down and the owner rejected it as "too low poly" |

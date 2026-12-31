@@ -137,6 +137,20 @@ Three starting points:
   screws, pins, bearings, connectors and ports left out (a connector pocket as a plain inset). Battery = loft of ONE
   outline with rounded edges; every ring with the same vertex count (separately resampled rings twisted). Wavy loft
   surfaces need a lower final dissolve angle (`DISSOLVE_DEG_PARTS` ~0.5°).
+- **A motor with no library asset and no existing asset to remodel** (`clean_remodel.py` needs one): lathe the CAD
+  motor in the library motors' frame (axis +Z toward the shaft, origin on the mounting face, like the NEO) with
+  `build.build_revolve(..., remodel=True, nseg=16)`. Colour bands at the same radius as the can (end bells) have no ring
+  edge, so both the remodel and a plain revolve merge them into the can: find the CAD's colour boundaries along the
+  axis (majority grey of the outer side faces covering each 0.5 mm step), `bmesh.ops.bisect_plane` the lathe there,
+  then colour each face from the nearest CAD face facing the same way (caps / sides separately) and give each flat
+  cap its majority colour (a terminal base tinted four fan triangles). 512 tris for a CIM. A no-context judge called
+  16-sided proportions "stubbier": measure the radius profile and bbox before acting on proportion claims.
+- `asset_finalize.py` can stop at its library-entry cleanup with `ReferenceError: StructRNA of type Library has been
+  removed` (the orphan purge already removed the entry): skip entries whose `.name` raises.
+- **Writing into the shared library can be refused by the session's permission rules.** Then finalize the asset into
+  `<robot>/_work/<asset>/lib/<folder>/`, point `LIB_RULES` at it with a path relative to `Components/`
+  (`os.path.relpath`; the pipeline joins `f"{L}/{f}"`, so an absolute path breaks), and hand the folder over in the
+  final message for the maintainer to copy in.
 - **A motor with no library match, from one fused CAD mesh** (`neo2_asset.py`, NEO 2.0; its finished asset and the one of
   `wtbe_asset.py` are not in the shared library as of 2026-12-30, so look before you write a `LIB_RULES` line for them): find the motor axis as the normal of
   the biggest flat-face cluster (a PCA extract frame of a round motor came out 16° tilted), the centre by a circle fit

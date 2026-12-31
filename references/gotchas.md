@@ -16,6 +16,7 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 10. Materials and colours
 11. Library fits
 12. Files, matrices and Blender API
+13. Onshape glTF with two mechanism versions and loose top-level copies
 
 ## 1. Names, detection and identity
 
@@ -178,6 +179,10 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   decimated to a plain box without its holes. `remodel.slab_union` through `cfg.BUILDERS` rebuilt all four as wall
   slabs with the mitre and every hole (0.01 mm, 250–530 tris). **`FORCE_METHOD` does not beat `is_tube`** (the tube
   test runs first): return False from `is_tube` for those meshes too.
+- **Diagonal braces** (a 1x1 tube at an angle in its own mesh, report `rotated: True`) came out of the tube rebuild as
+  disconnected wall fragments that only the culled AFTER render showed. `remodel.slab_union` through `cfg.BUILDERS`
+  (+ `is_tube` False for those meshes) gave 4 walls with every hole, 0 open edges, 0.2–0.8 mm: test it on the meshes
+  first with a small script that prints its info.
 
 - An L-angle filter on box tubes ("walls on only 2 of 4 sides") misread 2x1 tubes whose narrow walls are drilled
   every 0.5 in: the drilled wall kept ~25 % of a wide wall's area. Count a wall as present above ~8 % of the widest, and
@@ -206,6 +211,11 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Countersunk holes** break the stepped rebuild (back-face check): plug them where invisible, keep the CAD where seen.
 - A forced `"plate"` silently falls back to Collapse when faces aren't axis-parallel: check the report's method.
 - Thin plates render nearly edge-on in iso sheets: add face-on renders along the plate normal.
+- **Big round plate holes came out ~10-sided** (a 28 mm bearing hole) with `PLATE_HOLE_SIDES` unset: the outline is
+  simplified by tolerance, not by the owner's radius tiers. `PLATE_HOLE_SIDES = remodel.default_sides` (hexagons under
+  3 mm radius, then the tiers) fixes it; diff the run after, every plate rebuild changes.
+- **Zero-thickness helper surfaces** (an Onshape "Context Keeper": one bbox extent 0.0 mm) are not parts; Collapse tears
+  them. Put them in `EXTRA_HIDDEN` and say so.
 
 ## 7. Decimation (Collapse)
 
@@ -214,6 +224,9 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Low ratios lie**: p99 error stays small while bosses and holes vanish (a bearing block lost its bosses at 0.2 with
   0.2 mm error). Use the error loop only to raise ratios. Watch p99.9 on prominent flat parts (a bar creased at 0.2,
   clean at 0.5).
+- **Team numbers baked into a bumper-foam mesh**: some Onshape bumpers carry the number as white faces of the foam body
+  itself, not a separate part. Collapse kept it on one bumper and erased it on another; check every bumper face in the
+  robot views and pin the foam bodies `KEEP_AS_IS` (a few k tris each).
 - **Collapse is not repeatable** run to run (a slot tore through a thin tab in one run and not in a test): pin
   borderline parts with `DECIMATE_RATIO`, and patch decisions into the reviewed file instead of rerunning.
 - **`DECIMATE_RATIO` applies to the plugged + dissolved mesh**, not the CAD (0.2 gave far fewer tris than expected), and
@@ -324,8 +337,21 @@ How the colours are done: [colours.md](colours.md).
 ## 11. Library fits
 
 - **Symmetric and near-square boxes fit 180° / 90° off** with the same error: check by a feature (asset-library.md §5).
+  The tie can break differently per instance of the same part (a plain controller box: 5 of 7 right, 2 end-for-end
+  with the same 2.2 mm error). Before the robot run, fit the new asset onto every instance with `align.align` and
+  compare a feature (lead ends, a port) against the CAD piece that carries it; give the wrong ones their own
+  `LIB_ASSEMBLIES` entry with `flip` (try X / Y / Z: only one of them fixes both the end and the up side).
 - **Motors sit a few mm off along their axis** (the rigid fit centres the asset; a CAD motor longer at the back leaves the
   library motor short of its mount: a dark slit). Measure the front face along the axis.
+- **MK5n frames with the L plate outside the module assembly**: `mk5n_place.py frames` takes the L plate from the
+  module's own children and assumes 2 in rails (base plate = L-plate top + 50.8 mm). One CAD kept the L plates in the
+  chassis and used 2.5 x 1 in rails (base plate at L-plate top + 63.5 mm, the "no large housing face" warning). Hand
+  `module_frame` the nearest L plate and correct z0 to the measured housing face (a small wrapper that patches
+  `mk5n_extract.module_frame` before running mk5n_place); median fit 0.07 mm. Decide A/B by the place step's stats (the
+  wrong assignment gave 0.13 mm median and "keep" lines on every housing).
+- **Anonymous electronics are easy to miss in the sheets**: meshes named only `meshNNNN_mesh` (roboRIO, Pigeon, CANivore)
+  and Onshape's "Minimal" (Limelight 4) went to Collapse in a first run. List every mesh-named or generic part with its
+  own-frame size against the library size table before run 1.
 - **Multi-piece motors** leave CAD connector slivers poking through the library body unless the pieces go to REVIEW.
 - **Loose pieces with no assembly node** (33 pieces of one motor under an arm): group by touching bboxes; a "body =
   diagonal > 50 mm" rule split each motor into 6 groups and every fit failed.
@@ -385,8 +411,18 @@ How the colours are done: [colours.md](colours.md).
   `depsgraph.update()`) before evaluating a Boolean on an object created in the same script.
 - **Blender 5 keeps names over 63 bytes** (77-byte glTF node names arrived whole); older notes about 63-byte cuts apply
   to the FBX importer.
+- **Filling a CAD's open edges (`MESH_PREP` with `holes_fill`) can triple a part's Collapse**: on a fused omni wheel
+  (408 boundary edges, no visible slit) the filled n-gons raised the quality loop's error and the part went from 3k to
+  7k tris. Fill only parts whose culled render actually shows a slit, and diff the run (`rundiff.py`) after.
+- **The `plate` method on tiny electronics boxes** (SMD resistors, chip caps under ~3 mm) drops bodies and leaves end
+  caps floating. Harmless when they land in REVIEW - Hidden (inside a controller), but force `decimate` if one is visible.
+- **Small threaded or stepped vendor screws inside controller assemblies** often come out of planning as `decimate`
+  (torn threads at the 200-tri floor) because their part name is the assembly's: force `lathe` on their mesh keys, and
+  `keep` for pieces already under ~300 tris (the Collapse floor of 200 saves almost nothing).
+- **`stacked lathe` on a threaded stud with a hex nut** gets the nut right but can read the thread crests as a hex
+  (a 6 mm stud came out as a hex prism). Acceptable at that size; `sectioned` is the alternative to try.
 
-## Lessons: Onshape glTF with two mechanism versions and loose top-level copies
+## 13. Onshape glTF with two mechanism versions and loose top-level copies
 - Loose parts at the top level of an Onshape assembly can be stale copies of parts that also live in a sub-assembly
   (a gearbox block and its motor overlapping the sub-assembly's own stack). Run a world-bbox overlap scan (overlap > 50 %
   of the smaller, similar volume) and the CAD z-fight baseline; coincident twins go to `EXTRA_DUPLICATES`.

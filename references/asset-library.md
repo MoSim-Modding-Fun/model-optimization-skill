@@ -157,6 +157,12 @@ it from an older one loses data.
 - The battery is stored upright; robots mount it flat, and it has fitted 180° off ("X" or "Y" flip after a check).
 - Pigeon 2.0 and roboRIO: upside down or holes on the other diagonal (all four quarter turns fit within 0.01 mm).
 - 120A breaker, Limelight 4 and Limelight 2+: fitted 180° off on several robots.
+- **The library Vortex (REV-21-1652) includes the Spark Flex** docked on its back (owner, 2026-11-27: "the vortex model
+  includes the spark flex so you should not be making a separate one"). Swap the WHOLE motor assembly (motor, Spark Flex,
+  screws, connectors) with one `LIB_ASSEMBLIES` entry on the motor's top empty; selecting the motor without its Spark
+  Flex fails the fit (5.5 mm) and leaves the Spark Flex per-piece. Never build a separate Spark Flex asset. The whole
+  assembly fits at ~1.6 mm library->CAD, ~6.5 mm the other way (CAD screws and connector stubs): `max_mm` 4.5.
+  Owner rule for every motor swap: the library asset replaces the whole motor, every CAD piece of it goes to REVIEW.
 - The Limelight 3 and 3G share one CAD: force a 3G with `LIMELIGHT_PARTS = {part: "Limelight 3G"}`.
 - The library MK5n turret has no dome (pruned, hidden under the housing in the asset pose): looks broken in isolation,
   fine in place.

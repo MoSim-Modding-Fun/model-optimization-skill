@@ -14,6 +14,7 @@ at intake. `$TK` below is the skill's `toolkit/` folder.
 8. Merged sub-assemblies and fused vendor parts
 9. Hand-made block-outs
 10. Exports that merge every copy of a part into one mesh
+11. Variants of one robot that need separate outputs
 
 ## 1. Owner-imported `.blend` from an Onshape / SolidWorks glTF (the common case)
 
@@ -30,7 +31,7 @@ at intake. `$TK` below is the skill's `toolkit/` folder.
   empty). Generic names ("Part 40") cover unrelated parts in different sub-assemblies: key every override on the mesh
   datablock name. SolidWorks: `Part-<n>` style names and `defaultplastic.<n>` materials whose colour lives only in the
   Principled BSDF; treat those colours as uninformative.
-- **Helpers.** Onshape "Origin / Reference Cube" markers hang 25–110 mm below the wheels: move them to a REVIEW
+- **Helpers.** Onshape "Origin / Reference Cube" markers hang 25–110 mm below the wheels: measure the floor first if you need them for that, then delete them, numbered copies included (owner, 2026-12-07); other helpers go to a REVIEW
   collection (and, if a floor occluder is used at all, set `FLOOR_Z` to the wheel contact plane; by default the
   underside is seen and there is no floor).
 - **The owner's own simplified parts** carry Decimate → Smooth by Angle → WeightedNormal; keep them.
@@ -110,7 +111,8 @@ meshes by fileID), the contract is strict:
      meshes and face counts after every restore (an exploded duplicate once emptied its visible twin).
   4. Deliver the `.blend` (live shading stack) AND the drop-in FBX (shading baked once per shared mesh; Blender's
      export with Apply Modifiers gives every modified object its own renamed mesh), plus an export-ready baked
-     `.blend` if the owner exports themselves. Report "drawn in game" tris separately: REVIEW objects still render.
+     `.blend` if the owner exports themselves. REVIEW objects are left out of the FBX (owner rule): give their prefab references
+     `game_remake.py` placeholders (step 5) in the same export.
   5. After the owner deletes REVIEW objects: back up, diff, `game_remake.py` (deleted objects come back as placeholder
      meshes when no kept object shares their mesh), put back deleted FIRST users of still-shared meshes in the export
      source, re-export, compare, probe. Never export the owner's edited file directly.
@@ -206,3 +208,18 @@ pieces of their own.
 - Welding (the 1 µm prep weld, Phase 1's Merge by Distance) joins copies whose faces touch exactly into one island: a
   2 in wide compliant wheel with a seam round its middle may be two stacked 1 in wheels. Check the vendor width before
   choosing a library size (two 1 in library wheels or one 2 in wheel look the same from outside).
+
+## 11. Variants of one robot that need separate outputs
+
+Two exports of the same robot with a few different parts (a shooter and a passer version), each wanting its own
+deliverable:
+- **Diff the exports before importing**: node names by tree path, node transforms, and per-mesh signatures (vertex count,
+  min corner, material per primitive) straight from the glTF JSON. One pair differed only in 7 copies of one part, one
+  moved collar and a few meshes that Onshape tessellated differently (same part, other vertex counts).
+- **One config for both, one work folder per variant** (`_work/<variant>/`: prep, vis, before renders, runs). Develop
+  the config on one variant (runs, review rounds, decisions), then run the identical config on the other and diff the
+  two results per part: only the expected parts may differ.
+- Differently tessellated copies of a part get different mesh names: mesh-keyed rules (`LIB_RULES` on `meshNNN_mesh`,
+  `FORCE_METHOD`) need every name, and those names can differ between the variants' exports; key on part names where
+  possible and check each variant's report for misses.
+- Decisions are made once and apply to both; each deliverable gets its own review folder.

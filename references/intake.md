@@ -37,10 +37,10 @@ summary so the owner can correct any of them. Ask only for permissions and real 
 | The underside | Seen: holes and parts underneath count as visible (`NO_FLOOR_ALL = True`). | |
 | Identity features | Keep them: bumper numbers and lettering, engraved or raised text, logos, decorative patterns (swirls, truss pockets). Find them yourself: bumpers almost always carry the team number; look for text-like material regions or dense small raised/engraved detail on bumpers, covers and printed parts in the inventory renders. Keep them sharp (protected Collapse or `KEEP_AS_IS`); their cost goes in the end decisions. | renders, materials, small-feature density |
 | Owner-simplified parts | Parts carrying Decimate → Smooth by Angle → WeightedNormal stay as they are. A part already named "Simplified …" with a sane tri count is treated as already light. | modifiers, names |
-| Swerve modules | Identify vendor and revision from the part names inside the module (e.g. "SDS MK5n", "MK5 Lifted Turret", "MK4n", "X2i") and confirm by fitting the library module on the housing (median distance well under 1 mm). Fits → library module, robot CAD colours (unless uninformative). Doesn't fit (another revision, custom parts) → a robot-only module asset or the per-piece result, shown as an A/B at the end. Wheel steer angle never matters. | names, module fit |
+| Swerve modules | Identify vendor and revision from the part names inside the module (e.g. "SDS MK5n", "MK5 Lifted Turret", "MK4n", "X2i") and confirm by fitting the library module on the housing (median distance well under 1 mm). Fits → library module, robot CAD colours (unless uninformative). No library module fits → build one to the library's standard (owner-rules.md §4); a revision only this robot has stays a robot-only asset. The per-piece result is the A/B at the end. Wheel steer angle never matters. | names, module fit |
 | Electronics and anonymous parts | Match by size in the mesh's own frame and by fit (asset-library.md §3); orientation by feature. Limelight 3 vs 3G (same case): decide from the CAD's front (LED count and layout, lens barrel). | sizes, fits, renders |
 | Wheels | Library wheel of the same OD and width that looks like the CAD (no-context judge; hubs ignored, they aren't visible); otherwise build one. Colours from the CAD unless uninformative. | sizes, renders |
-| Stock sizes, up axis, floor | Measure: metric vs imperial tubes, hex stock size, the up axis (deliver in the source's orientation), helper cubes below the wheels (to REVIEW), ground contact (keep the CAD as it is). | inventory |
+| Stock sizes, up axis, floor | Measure: metric vs imperial tubes, hex stock size, the up axis (deliver in the source's orientation), helper cubes below the wheels (Onshape origin and reference cubes are deleted, others to REVIEW), ground contact (keep the CAD as it is). | inventory |
 | Bodies missing from the export | Keep what the CAD shows; note it in the summary (and as a decision if a library part could stand in). | name vs size |
 | Very large CAD | Run the batched cleanup first; state the plan and the time. | tri counts |
 | Other sessions | Check them yourself; coordinate toolkit edits and heavy jobs with the active ones. | ListAgents |
@@ -59,5 +59,6 @@ summary so the owner can correct any of them. Ask only for permissions and real 
 The default is **not** a drop-in. When the owner says the result will overwrite the game's FBX under its prefab, assume:
 the prefab is not edited ("just make it not have missing meshes"); deliver both the drop-in FBX and an export-ready baked
 `.blend`; moving and clear parts come from the prefab's joints and renderer materials. Tell the owner up front (not as a
-question) that REVIEW objects keep rendering in game and that deleting them later can't hide objects sharing a mesh with
-kept ones, and list which REVIEW objects share meshes before they review.
+question) that REVIEW objects are left out of the FBX (owner rule: REVIEW is never exported), so the prefab's
+references to them need `game_remake.py`'s placeholder meshes (input-types.md §5 step 5), and that leaving them out
+can't hide objects sharing a mesh with kept ones; list which REVIEW objects share meshes.

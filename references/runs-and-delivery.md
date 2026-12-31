@@ -52,7 +52,7 @@ delivery if space matters. Keep every helper script you write in `_work/` with a
   inside a guarded batch waits forever for the lock its parent holds. Short steps (renders, implode, small checks) can
   run `LOCK=0` under the RAM gate.
 - **Detach long runs** with the Bash tool's `run_in_background` (any OS; on Linux/macOS also `setsid nohup … & disown`
-  with a done-file and an exit-code file): session restarts kill plain `&` jobs. Wait by PID (`while kill -0 $PID; do sleep 20; done`) or on a
+  with a done-file and an exit-code file): session restarts kill plain `&` jobs. A `run_in_background` job reports by itself; wait for a detached one by PID (`while kill -0 $PID; do sleep 20; done`) or on a
   `run.done` file, never with `pgrep -f` / `pkill -f` on a pattern that appears in your own command line (it matches
   itself: a wait loop sat 3 hours after the job finished, and a `pkill` killed its own shell). Anchor patterns
   (`^blender -b .*runN/`). Delete old done-markers and logs before relaunching (`tail -F` prints the OLD file first).
@@ -62,7 +62,15 @@ delivery if space matters. Keep every helper script you write in `_work/` with a
   calling it hung.
 - A running Blender has already imported the toolkit: edits by another session affect only jobs started later; a job
   launched during someone's edit can load a half-written file (check `python3 -m py_compile` first).
-- **Windows (Git Bash)**:
+- **How the guard caps memory**: systemd scopes on Linux, job objects on Windows, a polling watchdog on macOS
+  (`"$S/guard.py"`).
+- **Yielding.** A simplification is usually not the priority job on the machine. When the owner names another session's work
+  as the priority (a model training, a game build), run every guarded job with `YIELD_TO='<its process pattern>'
+  MIN_FREE=40 MAX_SWAP=25`: nothing starts while a matching process over 500 MB runs, and a running job is killed (exit
+  76, rerun it later) when one starts. Don't spawn reviewer agents while it runs. If that process has no scope of its own
+  (an unscoped 13 GB training plus a 4 GB build once got every session killed by systemd-oomd), tell its session that
+  `systemd-run --user --scope -p MemoryMax=…` limits a crash to that one job.
+- **Windows (Git Bash)** (from cmd or PowerShell: `scripts\bl.cmd` / `scripts\guard.cmd`):
   - Paths: forward slashes (`C:/Users/…` or `/c/Users/…`), always quoted (user folders often have spaces); stay under
     260 characters (deep robot folders + long part names).
   - Python: `python3` is usually the Microsoft Store stub (exit 9009, "Python was not found"); use `python` or `py -3`.
@@ -77,6 +85,15 @@ delivery if space matters. Keep every helper script you write in `_work/` with a
     If a job that fits on Linux dies at the cap here, raise `MEM` by ~1 GB when free memory allows.
   - Interrupting a Bash call may not reach the guard there (it can run outside Claude Code's process tree): after you
     stop a guarded job, check `tasklist | grep -i blender` and end leftovers with `taskkill //T //F //PID <pid>`.
+- **Running on a remote Linux server** (the owner may say "you can run on the server" when local swap is over the
+  guard's gate): rsync the skill (no `.git`), the asset library (no `.git`) and the robot configs into one folder there,
+  point `SIMPLIFY_CONFIG` at a config.json with the server's paths, and use a wrapper that refuses to start below a RAM
+  floor and runs each job in `systemd-run --user --scope -p MemoryMax=<cap> -p MemorySwapMax=0` (the guard's swap gate
+  blocks on servers whose small swap is always full). Launch detached (`setsid nohup … &`) and wait on a done-file, so
+  a dropped ssh doesn't kill the run. Write the host literally in rsync/ssh commands: a shell variable that expanded empty
+  once sent a 2 GB copy nowhere with exit 0. Ask the session that already uses the server where Blender lives; other
+  users' jobs may run there too. Copy renders back and run ImageMagick steps locally if the server has none, and delete
+  the big intermediates there at the end.
 - **macOS**: there's no hard per-job cap; the guard polls the job's memory footprint every 2 s and kills it past `MEM`,
   so a sudden spike can briefly overshoot. "Available" is the memory-pressure level, swap is measured against RAM.
 - The shell may be zsh (the owner's Linux machine): no `mapfile`, `echo ===` fails, unmatched globs abort the command, `"$B:Assets/…"` expands
@@ -118,7 +135,10 @@ The assemble script (deliverable + review folder):
 3. Merge `.001` materials into their originals when the colours match; sync every material's viewport colour, metallic
    and roughness from its Principled BSDF (assets appended after the pipeline keep 0.8 defaults); drop unused material
    slots (not in a drop-in); `build.make_all_local()`; drop empty REVIEW collections; set faces smooth under every
-   Smooth by Angle stack; `save_version = 0`; save compressed.
+   Smooth by Angle stack; **exclude every `REVIEW - …` layer collection from the view layer** (Outliner checkbox off:
+   the objects stay in the file, and Blender's FBX exporter, which takes `view_layer.objects` unless told otherwise,
+   leaves them out; the owner ticks a collection back on to look at it); `save_version = 0`; save compressed. Do the
+   review-folder renders, report and totals before the exclusion or with it lifted (excluded objects aren't evaluated).
 4. Review folder: renders, sheets, `report.py`, `verify.py` + `tfcheck.py` + `hexcheck.py` into `verify.txt`, the
    decision images, the evidence images, the per-object images.
 
@@ -126,17 +146,19 @@ The assemble script (deliverable + review folder):
 
 - Collect every look-changing default during the run (a part becoming a primitive, a hole pattern dropped or kept,
   library vs per-piece module, a heavier library asset kept, a decorative feature flattened, a colour choice that
-  changes how the robot reads, spring style). Don't batch what changes the build's source or scope (module source,
-  wheel source, cap placement): those were intake questions.
+  changes how the robot reads, spring style). Module and wheel source and cap placement are settled at intake by rule
+  (intake.md §2); a module or wheel where both choices are possible is still shown here.
 - One decision = options A/B(/C), the triangle cost of each, images of each option **in context**: the part opaque and
   everything else at ~50 % opacity, or a camera whose near plane cuts away the walls in front (find the directions it is
   visible from with `tubevis.py` first), the same cameras for every option, each option rendered in its own Blender
   process (swapping option B in one decision changes the scene behind the next). Hide panels that are clear in game.
   Keep baked custom normals when judging them (`KEEP_NORMALS=1` for `decision_shot.py`).
 - Mark the default "(Recommended)": the lighter one when the difference only shows close up, the look-keeping one for
-  identity features (owner-rules.md §5).
+  identity features (owner-rules.md §5). A library asset that fits is the default even when it is the heavier one
+  (owner-rules.md §4).
 - Write `decisions/decisions.md` (options, costs, recommendation; later the answers and how to switch), and send small
-  JPGs (≤ 1 MB; 7–8 MB PNGs timed out) with the question. Ask with AskUserQuestion.
+  JPGs (≤ 1 MB; 7–8 MB PNGs timed out). Deliver the recommended option and report the rest in the final message; ask with
+  AskUserQuestion only when the owner says they have time for decisions (owner-rules.md §2).
 - Apply answers by patching the reviewed file (pipeline-identical code on the affected parts) rather than a full rerun,
   then pin them in the config.
 
@@ -144,7 +166,8 @@ The assemble script (deliverable + review folder):
 
 Next to the source, unless told otherwise:
 - `<name> - simplified.blend`: every source object with its name, parent and world matrix; REVIEW collections
-  (`REVIEW - Hidden`, `- Hidden behind other mechanisms`, `- Barely visible`, `- Duplicates`, `- Replaced by library`);
+  (`REVIEW - Hidden`, `- Hidden behind other mechanisms`, `- Barely visible`, `- Duplicates`, `- Replaced by library`),
+  excluded from the view layer so FBX exports leave them out (any FBX you write: same, `verify.py`'s smoke export too);
   live Smooth by Angle → WeightedNormal; self-contained (no linked libraries); compressed.
 - `<name> - cleaned.blend` for very large CADs. A drop-in FBX (plus an export-ready baked `.blend`) only when it's a
   drop-in.
