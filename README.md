@@ -42,9 +42,9 @@ render", "build a library asset for this swerve module". The skill works out wha
 | Path | What |
 |---|---|
 | `SKILL.md` | The workflow Claude follows. |
-| `references/` | Intake questions, house rules, input types, asset library, building assets, toolkit reference, QA, delivery, gotchas. |
+| `references/` | Intake questions, house rules, input types, asset library, building assets, colours, toolkit reference, QA, delivery, gotchas. |
 | `scripts/guard.py` (+ `guard.sh` / `bl.sh`, `guard.cmd` / `bl.cmd`) | The resource guard every process runs through. |
-| `toolkit/` | The Blender scripts (`pipeline.py` and friends). `toolkit/robots/rexample.py` is the robot-config template; your own robot configs live in the folder you gave the installer. |
+| `toolkit/` | The Blender scripts; `run.py` runs them all in order (`pipeline.py` and friends). `toolkit/robots/rexample.py` is the robot-config template; your own robot configs live in the folder you gave the installer. |
 | `install.py` (+ `install.sh`, `install.cmd`) | Installer. |
 
 ## Settings
@@ -58,6 +58,7 @@ render", "build a library asset for this swerve module". The skill works out wha
 | `robots_root` (`SIMPLIFY_ROBOTS_ROOT`) | Where robot folders live (informational). |
 | `blender` (`SIMPLIFY_BLENDER`) | The Blender executable, if it isn't on PATH or in the usual install folder. |
 | `unity` (`SIMPLIFY_UNITY`) | The Unity editor, only for drop-in checks. |
+| `max_job_gb` | The most memory `run.py` may use, in GB (default 16; it never takes more than what is free). |
 | `font`, `font_bold` | TrueType files for image labels, if the defaults aren't found. |
 | `library_maintainer` | `true` only for whoever commits to the asset library; everyone else's sessions never change the library's git. |
 

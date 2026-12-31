@@ -1,11 +1,13 @@
 # Full simplification pipeline. Run:  blender -b <src.blend> --python pipeline.py -- vis.json out.blend report.json
+# (one process). `python3 run.py pipeline <work dir> <run>` runs the same script over several Blenders, sized to the free
+# memory, and reuses the parts that did not change since the last run (parallel.py).
 import bpy, bmesh, sys, os, json, math, time, re, collections
 import numpy as np
 from mathutils import Vector, Matrix
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import geo, build, align, robots, libcombo
+import geo, build, align, robots, libcombo, rays, parallel, shading
 from mathutils.bvhtree import BVHTree
 cfg = robots.load()
 build.TUBE_MITRED = getattr(cfg, "TUBE_MITRED", False)  # mitred tubes -> wall slabs (build.analyse_tube)
@@ -13,6 +15,7 @@ build.HEX_BODY_FIT = getattr(cfg, "HEX_BODY_FIT", False)  # hex fitted to the sh
 
 VIS, OUT, REPORT = sys.argv[sys.argv.index("--") + 1:][:3]
 t_start = time.time()
+PAR = parallel.Par(globals())  # workers and per-part cache; does nothing in a plain one-process run
 sc = bpy.context.scene
 dg = bpy.context.evaluated_depsgraph_get()
 MM = 0.001
@@ -29,7 +32,7 @@ def part(o):
 def eval_tris(o):
     ev = o.evaluated_get(dg)
     m = ev.to_mesh()
-    n = sum(len(p.vertices) - 2 for p in m.polygons)
+    n = len(m.loops) - 2 * len(m.polygons)
     ev.to_mesh_clear()
     return n
 
@@ -47,7 +50,7 @@ users = collections.defaultdict(list)
 for o in objs:
     users[o.data.name].append(o)
 user_done = {o.name for o in objs if o.modifiers}
-orig_tris = {o.name: eval_tris(o) for o in objs}
+orig_tris = {o.name: eval_tris(o) if o.modifiers else len(o.data.loops) - 2 * len(o.data.polygons) for o in objs}
 mats_before = set(bpy.data.materials.keys())
 log("objects", len(objs), "meshes", len(users), "tris", sum(orig_tris.values()))
 
@@ -101,13 +104,13 @@ for o in objs:
     CAD_BOX[o.name] = wbox(o)
 # glTF exports can be unwelded polygon soup: every analyser that walks edges (tube walls, plate loops, hole
 # plugging) then fails. cfg.PRE_WELD_M (e.g. 1e-6) welds every mesh first; shape-exact, custom normals survive.
-if getattr(cfg, "PRE_WELD_M", 0):
-    welded = sum(build.weld(me_, cfg.PRE_WELD_M) > 0 for me_ in {o.data for o in objs})
+if getattr(cfg, "PRE_WELD_M", 0) and PAR.role != "prep":  # the simplify workers open an already welded checkpoint
+    welded = sum(PAR.weld(me_, cfg.PRE_WELD_M) > 0 for me_ in {o.data for o in objs})
     log("pre-weld", cfg.PRE_WELD_M, "m:", welded, "meshes had loose duplicate vertices")
 # cfg.MESH_PREP = {mesh name: fn(me)}: per-mesh edits of the welded CAD before any analysis, for owner rulings that
 # change the look (MK5n: "you dont need decals on the swerve covers. you can just have it be a circle")
 for mn_, fn_ in getattr(cfg, "MESH_PREP", {}).items():
-    if mn_ in bpy.data.meshes:
+    if PAR.role != "prep" and mn_ in bpy.data.meshes:
         log("mesh prep", mn_, fn_(bpy.data.meshes[mn_]))
 # cfg.FLOOR_Z pins the floor plane: Onshape "Origin Cube" markers hang up to 109 mm below the wheels
 FLOOR_Z = getattr(cfg, "FLOOR_Z", None)
@@ -133,11 +136,17 @@ _HCN = getattr(cfg, "HEAD_CYL_NO_OCCLUDE", False)
 HEADCYL = {o.name for o in objs if _FM.get(o.data.name, _FM.get(part(o))) == "head cylinder"} if _HCN else set()
 
 
+_occ = {}
+
+
 def occluders_for(o):
-    occ = (STATIC | GROUP_NAMES.get(grp.get(o.name, "main"), set())) - CHAIN
-    if HEADCYL and (_HCN is True or part(o) in _HCN):
-        occ = occ - HEADCYL
-    return occ
+    k = (grp.get(o.name, "main"), bool(HEADCYL) and (_HCN is True or part(o) in _HCN))
+    if k not in _occ:
+        _occ[k] = frozenset((STATIC | GROUP_NAMES.get(k[0], set())) - CHAIN - (HEADCYL if k[1] else set()))
+    return _occ[k]
+
+
+rays.enable(build, sc, dg)  # hole-visibility and flush rays: box test first (rays.py)
 
 
 log("floor z", round(FLOOR_Z, 4))
@@ -187,6 +196,25 @@ def lib_rule(p, me):
             if 0.6 * ld < mesh_diag_mm(me) < 1.6 * ld:
                 return f, a
     return None
+
+
+# cfg.LIB_EXACT_FIT (opt-in, default off): True or a set of part names. For a LIB_RULES swap whose asset .blend keeps the
+# CAD it was built from in its HP collection, the ICP pose is refined by fitting that HP copy onto the CAD part from
+# flip x roll seeds (align.exact_fit); a residual under LIB_EXACT_TOL_MM (default 0.01) replaces the pose, otherwise the
+# ICP fit stays. SIMPLIFY_LIB_EXACT_FIT=1 turns it on for a run without editing the robot config.
+_EXACT = getattr(cfg, "LIB_EXACT_FIT", False) or os.environ.get("SIMPLIFY_LIB_EXACT_FIT", "") not in ("", "0")
+EXACT_TOL = getattr(cfg, "LIB_EXACT_TOL_MM", 0.01) * 1e-3
+_hp_cache = {}
+
+
+def exact_fit_on(p):
+    return p in _EXACT if isinstance(_EXACT, (set, frozenset, list, tuple)) else bool(_EXACT)
+
+
+def lib_hp(f, a):
+    if (f, a) not in _hp_cache:
+        _hp_cache[(f, a)] = align.hp_points(f"{L}/{f}")
+    return _hp_cache[(f, a)]
 
 
 def has_key(pl, keys):
@@ -427,6 +455,8 @@ def bore_flush(objs_, d, c, h0, h1, rin):
 
 def _flush_hit(o, ow, dw):
     """True if a *different* object has a face in the plane 0.5 mm along dw (looks past o's own coplanar face)."""
+    if not rays.CLASSIC:
+        return rays.flush_hit(sc, dg, o, ow, dw)
     p, left = ow, 7.5e-4
     for _ in range(3):
         hit, loc, nrm, idx, hob, _ = sc.ray_cast(dg, p, dw, distance=left)
@@ -444,6 +474,8 @@ def _flush_hit(o, ow, dw):
 
 def _flush_same(o, ow, dw, nw):
     """A different object's face 0.5 mm along dw that faces like nw: a cap there would z-fight with it."""
+    if not rays.CLASSIC:
+        return rays.flush_same(sc, dg, o, ow, dw, nw)
     p, left = ow, 7.5e-4
     for _ in range(4):
         hit, loc, nrm, idx, hob, _ = sc.ray_cast(dg, p, dw, distance=left)
@@ -588,8 +620,180 @@ def hex_bore_test(objs_):
     return lambda d_, c_, h0_, h1_, r_: bore_open(objs_, d_, c_, h0_, h1_, r_)
 
 
+def collapse_eval(me, ratio, kept=()):
+    """Collapse-decimate a copy: (p99 two-sided distance mm, back-face hit %, p95 distance mm of the kept holes'
+    points to the result). Distance alone let Collapse flip faces (Talon logo, bellmouth) and turn the holes a
+    part keeps into triangles (swerve plates)."""
+    tmp = bpy.data.objects.new("__collapse_probe", me)
+    sc.collection.objects.link(tmp)
+    m = tmp.modifiers.new("Decimate", 'DECIMATE')
+    m.decimate_type = 'COLLAPSE'
+    m.ratio = ratio
+    d2 = bpy.context.evaluated_depsgraph_get()
+    d2.update()
+    dm = bpy.data.meshes.new_from_object(tmp.evaluated_get(d2), depsgraph=d2)
+    bpy.data.objects.remove(tmp)
+    e1, e2 = build.fit_error(me, dm, 4000, q=99)
+    bf = build.backface_pct(dm)
+    k95 = 0.0
+    if kept and len(dm.polygons):
+        from mathutils.bvhtree import BVHTree
+        t = BVHTree.FromPolygons([v.co for v in dm.vertices], [tuple(q.vertices) for q in dm.polygons])
+        k95 = float(np.percentile([t.find_nearest(q)[3] for q in kept], 95)) / MM
+    bpy.data.meshes.remove(dm)
+    return max(e1, e2), bf, k95
+
+
+def add_decimate(o, ratio):
+    if ratio is not None:
+        m = o.modifiers.new("Decimate", 'DECIMATE')
+        m.decimate_type = 'COLLAPSE'
+        m.ratio = ratio
+    shading.add_shading(o)
+
+
+def simplify_part(mname, e):
+    """Prepare one "decimate" part (holes, normals) and find the Collapse ratio that still looks right."""
+    me = bpy.data.meshes[mname]
+    tris0 = sum(len(p.vertices) - 2 for p in me.polygons)
+    target = int(np.clip(8.0 * mesh_diag_mm(me), 200, getattr(cfg, "DECIMATE_MAX_TARGET", 1000)))
+    if target / max(tris0, 1) >= getattr(cfg, "DECIMATE_LIGHT_FRAC", 0.85):  # already light: unchanged, holes and all
+        e["method"] = "unchanged (already light)"
+        return
+    # plug small holes + merge coplanar faces first (shape-exact), then Collapse only if still needed
+    # a plate that fell back to decimation keeps every hole the plate rule would keep (>3.5 mm), unless Collapse
+    # can't reach its target with them (a swerve plate stayed at 12k tris): then plug at the usual 8 mm
+    fallback = "plate rebuild rejected" in (e.get("note") or "")
+    normals = "vote" if e["objects"] and cfg.part(e["objects"][0]) in getattr(cfg, "NORMALS_PARITY", ()) else "recalc"
+    objs_e = [bpy.data.objects[on] for on in e["objects"] if on in bpy.data.objects]
+    # a plate that fell back to decimation keeps the holes the plate rule keeps (3.5 mm+, empty, visible)
+    # cfg.DECIMATE_KEEP_HOLES: every decimated part keeps those holes (owner: leave the sheet-metal holes)
+    kh = getattr(cfg, "DECIMATE_KEEP_HOLES", False)
+    if isinstance(kh, (set, frozenset)):  # only these mesh / part names keep their visible empty holes
+        kh = mname in kh or bool(e["objects"] and cfg.part(e["objects"][0]) in kh)
+    elif isinstance(kh, dict):  # {mesh / part: True (as the set form) | "all" (every hole 3.5 mm+, this part only)}
+        kh = kh.get(mname, kh.get(cfg.part(e["objects"][0])) if e["objects"] else None) or False
+    keeper =(all_hole_keeper if kh == "all" else fallback_hole_keeper if fallback or kh else flush_hole_keeper)(objs_e)
+    dr = getattr(cfg, "DECIMATE_RATIO", {})  # mesh datablock name first (generic part names repeat), then part name
+    fixed = dr.get(mname, dr.get(cfg.part(e["objects"][0]))) if e["objects"] else dr.get(mname)
+    kept = []
+    backup, area0 = me.copy(), sum(q.area for q in me.polygons)
+    plugged, tris = build.prep_for_decimate(me, plug_max=8e-3, normals=normals, keep=keeper, kept=kept,
+                                            weld_dist=getattr(cfg, "MERGE_DIST", None))
+    e["holes_plugged"] = plugged
+    # plugging holes and fixing normals can empty a mesh (a run once died here after an hour): put the CAD shape back
+    # and simplify it unplugged
+    area1 = sum(q.area for q in me.polygons)
+    if area1 < 0.4 * area0:
+        log("PREP LOST GEOMETRY", mname, e["objects"][:2], "area kept", round(area1 / area0, 3), ": CAD shape restored")
+        me.clear_geometry()
+        bm_ = bmesh.new(); bm_.from_mesh(backup); bm_.to_mesh(me); bm_.free(); me.update()
+        tris, e["holes_plugged"] = len(me.loops) - 2 * len(me.polygons), 0
+        e["note"] = ((e.get("note") or "") + "; hole plugging emptied the mesh, CAD shape restored").lstrip("; ")
+    bpy.data.meshes.remove(backup)
+    kept = build.round_hole_points(me)  # every round hole still open (kept small ones and larger ones up to 80 mm)
+    if kept:
+        e["hole_points_kept"] = len(kept)
+    ratio = target / max(tris, 1)
+    ratio = None if ratio >= 0.85 else max(round(ratio, 3), 0.05)
+    big = mesh_diag_mm(me) > 150
+    if big and tris > 400:
+        ratio = min(ratio or 1.0, 0.2)
+    # quality check: Collapse can tear thin or noisy CAD (encoder housings, motor covers) into spikes, flip faces,
+    # or chew kept holes into triangles at the target count; raise the ratio until none of that happens
+    tol_mm = max(0.5, 0.012 * mesh_diag_mm(me))
+    if big:
+        tol_mm = min(tol_mm, 1.0)  # large parts start low, so hold them to an absolute 1 mm
+    e["decimate_err_mm"] = None
+    if fixed is not None:
+        ratio = fixed if fixed < 0.7 else None
+        if ratio is not None:  # fixed ratios skip the loop, but record what they do
+            err, bf, k95 = collapse_eval(me, ratio, kept)
+            e.update(decimate_err_mm=round(err, 2), backface_pct=[round(build.backface_pct(me), 1), round(bf, 1)])
+    bf0 = build.backface_pct(me) if ratio is not None and fixed is None else 0.0
+    # hidden / replaced parts only need the distance check (orientation and holes don't show)
+    in_review = all(on in DUP or on in HID_A or on in HID_B or on in BARELY or on in REPLACED for on in e["objects"])
+    ratio0, tried = ratio, []
+    bf_lim = bf0 + max(1.0, 0.15 * bf0)
+    while ratio is not None and fixed is None:
+        err, bf, k95 = collapse_eval(me, ratio, kept)
+        tried.append((ratio, err, bf, k95))
+        e["decimate_err_mm"] = round(err, 2)
+        e["backface_pct"] = [round(bf0, 1), round(bf, 1)]
+        e["kept_hole_err_mm"] = round(k95, 2) if kept else None
+        # kept holes may go hex-like (0.35 mm on a 4-5 mm hole), not triangular (~1 mm)
+        looks_ok = in_review or (bf <= bf_lim and k95 <= 0.35)
+        if err <= tol_mm and looks_ok:
+            break
+        if err <= tol_mm and ratio * 1.5 > 3 * ratio0:
+            # the extra triangles did not fix it (faces flipped by the hole plugs, not by Collapse: swerve plate
+            # WCP-1110-002 stayed at ~1.5% from 0.15 to 0.32): take the cheapest ratio that is no worse
+            ok = [t for t in tried if t[1] <= tol_mm]
+            ratio, err, bf, k95 = min(ok, key=lambda t: (round(max(0.0, t[2] - bf_lim) * 2) / 2,
+                                                         round(max(0.0, t[3] - 0.35), 1), t[0]))
+            e.update(decimate_err_mm=round(err, 2), backface_pct=[round(bf0, 1), round(bf, 1)])
+            e["note"] = ((e.get("note") or "") + "; orientation/hole checks capped, cheapest no-worse ratio kept").lstrip("; ")
+            break
+        ratio = round(ratio * 1.5, 3)
+        if ratio >= 0.85:
+            ratio = None
+    e["ratio"] = ratio
+    for on in e["objects"]:
+        o = bpy.data.objects.get(on)
+        if o:
+            add_decimate(o, ratio)
+
+
+def prefit_motors():
+    """Fit the multi-piece motors and sensors now; the swaps below take the answers from align's memory."""
+    for spec, parts_ in ASM:
+        asm_fit(spec, parts_)
+
+
+def asm_fit(spec, parts_):
+    co_, tri_, base = [], [], 0
+    for o in parts_:
+        co, tri = align.world_mesh_arrays(o)
+        co_.append(co)
+        tri_.append(tri + base)
+        base += len(co)
+    lm = lib_mesh(spec["lib"], spec["asset"])
+    if build.tri_count(lm) >= sum(orig_tris.get(o.name, 0) for o in parts_) and not keep_heavier(spec["label"]):
+        return lm, None, None
+    lco, ltri, _ = geo.mesh_arrays(lm)
+    return lm, lco, align.align(lco, ltri, np.vstack(co_), np.vstack(tri_), tiebreak="bbox" if spec.get("bbox_tiebreak") else None)
+
+
+def fit_jobs():
+    """The motor and sensor fits this robot needs, one per shape: the first copy, the one the planning below meets first."""
+    jobs = {}
+    for mname, os_ in sorted(users.items()):
+        me, p = bpy.data.meshes[mname], part(os_[0])
+        rule = None if p in KEEP_AS_IS or build.tri_count(me) <= 30 else lib_rule(p, me)
+        if rule and p not in getattr(cfg, "LIB_COMBOS", {}) and p not in getattr(cfg, "LIB_IDENTITY", {}):
+            lm = lib_mesh(*rule)
+            if build.tri_count(lm) < build.tri_count(me) or keep_heavier(p):
+                co, tri, _ = geo.mesh_arrays(me)
+                jobs.setdefault((rule, len(co), align._digest(tri)), (len(tri), lambda a=geo.mesh_arrays(lm)[:2], b=(co, tri): align.align(*a, *b)))
+    for spec, parts_ in ASM:
+        n = tuple(len(o.data.vertices) for o in parts_)
+        jobs.setdefault((spec["lib"], spec["asset"], n), (sum(n), lambda a=(spec, parts_): asm_fit(*a)))
+    return [fn for _, fn in sorted(jobs.values(), key=lambda j: -j[0])]
+
+
 stats = collections.Counter()
+if PAR.role == "prep":
+    PAR.prep_work()  # a simplify worker: does its share of the checkpoint and exits
+_LIB_NAMES = ({r_[0] for r_ in LIB_RULES} | set(cfg.LIMELIGHT_PARTS) | set(getattr(cfg, "LIB_COMBOS", {}))
+              | set(getattr(cfg, "LIB_IDENTITY", {})) | {k_ for k_, v_ in _FM.items() if v_ == "kraken cap"})
+PAR.split(users, lambda m_: m_ in _LIB_NAMES or any(part(o_) in _LIB_NAMES for o_ in users[m_]))  # library swaps stay here
+if PAR.role == "plan":  # the workers share the fits; the main process, which places the library parts, reads them from disk
+    for fit_ in fit_jobs()[PAR.k::PAR.n]:
+        fit_()
+    log("fits done", dict(align.FIT_STATS))
 for n_done, (mname, objs_md) in enumerate(sorted(users.items(), key=lambda kv: kv[0])):
+    if not PAR.mine(mname):
+        continue
     if n_done % 100 == 0:
         log("planning", n_done, "/", len(users), dict(stats))
     me = bpy.data.meshes[mname]
@@ -681,7 +885,20 @@ for n_done, (mname, objs_md) in enumerate(sorted(users.items(), key=lambda kv: k
                 c0 = 0.5 * (sco.min(0) + sco.max(0))
                 t = t + R @ (c0 - F @ c0)
                 R = R @ F
-            if sum(ch) / 2 < getattr(cfg, "LIB_MAX_MM", {}).get(p, 3.0) * 1e-3:  # per-part limit after a visual check
+            exact_ok = False
+            if exact_fit_on(p):  # cfg.LIB_EXACT_FIT: refine on the asset's HP copy of this very CAD (overrides LIB_FLIP)
+                H = lib_hp(*rule)
+                if H is not None:
+                    R2, t2, d95, seed_ = align.exact_fit(H, dco, R, t, 0.5 * (sco.min(0) + sco.max(0)), EXACT_TOL)
+                    ang = float(np.degrees(np.arccos(np.clip((np.trace(R.T @ R2) - 1) / 2, -1, 1))))
+                    entry["exact_fit"] = {"p95_mm": round(d95 * 1000, 4), "seed": list(seed_), "turned_deg": round(ang, 2)}
+                    if d95 < EXACT_TOL:
+                        R, t, exact_ok = R2, t2, True
+                        log(f"exact fit {mname}: p95 {d95 * 1000:.4f} mm, ICP pose turned {ang:.2f} deg")
+                    else:
+                        entry["exact_fit"]["kept"] = "ICP fit (HP copy is not this CAD part)"
+                        log(f"exact fit {mname}: HP copy does not match (p95 {d95 * 1000:.2f} mm), ICP fit kept")
+            if exact_ok or sum(ch) / 2 < getattr(cfg, "LIB_MAX_MM", {}).get(p, 3.0) * 1e-3:  # per-part limit
                 new = lm.copy()
                 new.name = rule[1] + " [library]"
                 new.transform(align.to_matrix(R, t))
@@ -1042,6 +1259,7 @@ for n_done, (mname, objs_md) in enumerate(sorted(users.items(), key=lambda kv: k
     finally:
         stats[entry["method"]] += 1
 
+PAR.planned()  # a planning worker hands over and exits here; the main process gathers the parts
 log("planned", dict(stats))
 log("visibility", dict(vis_stats))
 
@@ -1049,14 +1267,6 @@ log("visibility", dict(vis_stats))
 # (before the per-mesh replacements, so the fit uses the CAD meshes)
 ASM_TARGET, REPLACED = set(), set()
 for spec, parts_ in ASM:
-    sco_w, stri_w = [], []
-    base = 0
-    for o in parts_:
-        co, tri = align.world_mesh_arrays(o)
-        sco_w.append(co)
-        stri_w.append(tri + base)
-        base += len(co)
-    dco, dtri = np.vstack(sco_w), np.vstack(stri_w)
     lm = lib_mesh(spec["lib"], spec["asset"])
     if build.tri_count(lm) >= sum(orig_tris.get(o.name, 0) for o in parts_):
         if not keep_heavier(spec["label"]):
@@ -1064,8 +1274,7 @@ for spec, parts_ in ASM:
             continue
         log(spec["label"], "library asset is heavier than the CAD pieces; swapped anyway (LIB_KEEP_HEAVIER): show the A/B",
             build.tri_count(lm), "vs", sum(orig_tris.get(o.name, 0) for o in parts_))
-    lco, ltri, _ = geo.mesh_arrays(lm)
-    R, t, ch = align.align(lco, ltri, dco, dtri, tiebreak="bbox" if spec.get("bbox_tiebreak") else None)
+    lm, lco, (R, t, ch) = asm_fit(spec, parts_)
     if spec.get("flip"):  # turn about the asset's own axis through its centre after a visual check: "X"/"Y"/"Z" =
         # 180 deg as LIB_FLIP (PDP / breaker fitted end-for-end), "Z90" / "Z270" = quarter turns (a near-square Pigeon
         # fitted 90 deg off: its mounting holes on the other diagonal)
@@ -1256,6 +1465,7 @@ if getattr(cfg, "KRAKEN_CAP", True):
 # Planning tested the CAD. A library motor shaft or a rebuilt shaft end can end flush with a gear or pulley whose
 # bore was capped, and the two coplanar faces z-fight in Unity: test again with the final meshes, reopen those.
 dg.update()
+rays.reset()  # new meshes and objects since planning
 reopened = 0
 for mname, e in plan.items():
     args = e.pop("_reopen", None)
@@ -1294,125 +1504,10 @@ for mname, e in plan.items():
     e.update(bore=True, note="bore kept open: flush shaft end (found after the swaps)")
     reopened += 1
 log("bores reopened for flush shaft ends after the swaps:", reopened)
+rays.reset()
 
 # ------------------------------------------------------------------ decimate (your modifier stack)
-import shading
-
-
-def collapse_eval(me, ratio, kept=()):
-    """Collapse-decimate a copy: (p99 two-sided distance mm, back-face hit %, p95 distance mm of the kept holes'
-    points to the result). Distance alone let Collapse flip faces (Talon logo, bellmouth) and turn the holes a
-    part keeps into triangles (swerve plates)."""
-    tmp = bpy.data.objects.new("__collapse_probe", me)
-    sc.collection.objects.link(tmp)
-    m = tmp.modifiers.new("Decimate", 'DECIMATE')
-    m.decimate_type = 'COLLAPSE'
-    m.ratio = ratio
-    d2 = bpy.context.evaluated_depsgraph_get()
-    d2.update()
-    dm = bpy.data.meshes.new_from_object(tmp.evaluated_get(d2), depsgraph=d2)
-    bpy.data.objects.remove(tmp)
-    e1, e2 = build.fit_error(me, dm, 4000, q=99)
-    bf = build.backface_pct(dm)
-    k95 = 0.0
-    if kept and len(dm.polygons):
-        from mathutils.bvhtree import BVHTree
-        t = BVHTree.FromPolygons([v.co for v in dm.vertices], [tuple(q.vertices) for q in dm.polygons])
-        k95 = float(np.percentile([t.find_nearest(q)[3] for q in kept], 95)) / MM
-    bpy.data.meshes.remove(dm)
-    return max(e1, e2), bf, k95
-
-
-def add_decimate(o, ratio):
-    if ratio is not None:
-        m = o.modifiers.new("Decimate", 'DECIMATE')
-        m.decimate_type = 'COLLAPSE'
-        m.ratio = ratio
-    shading.add_shading(o)
-
-
-for mname, e in plan.items():
-    if e["method"] != "decimate":
-        continue
-    me = bpy.data.meshes.get(mname)
-    if me is None:
-        continue
-    tris0 = sum(len(p.vertices) - 2 for p in me.polygons)
-    target = int(np.clip(8.0 * mesh_diag_mm(me), 200, getattr(cfg, "DECIMATE_MAX_TARGET", 1000)))
-    if target / max(tris0, 1) >= getattr(cfg, "DECIMATE_LIGHT_FRAC", 0.85):  # already light: unchanged, holes and all
-        e["method"] = "unchanged (already light)"
-        continue
-    # plug small holes + merge coplanar faces first (shape-exact), then Collapse only if still needed
-    # a plate that fell back to decimation keeps every hole the plate rule would keep (>3.5 mm), unless Collapse
-    # can't reach its target with them (a swerve plate stayed at 12k tris): then plug at the usual 8 mm
-    fallback = "plate rebuild rejected" in (e.get("note") or "")
-    normals = "vote" if e["objects"] and cfg.part(e["objects"][0]) in getattr(cfg, "NORMALS_PARITY", ()) else "recalc"
-    objs_e = [bpy.data.objects[on] for on in e["objects"] if on in bpy.data.objects]
-    # a plate that fell back to decimation keeps the holes the plate rule keeps (3.5 mm+, empty, visible)
-    # cfg.DECIMATE_KEEP_HOLES: every decimated part keeps those holes (owner: leave the sheet-metal holes)
-    kh = getattr(cfg, "DECIMATE_KEEP_HOLES", False)
-    if isinstance(kh, (set, frozenset)):  # only these mesh / part names keep their visible empty holes
-        kh = mname in kh or bool(e["objects"] and cfg.part(e["objects"][0]) in kh)
-    elif isinstance(kh, dict):  # {mesh / part: True (as the set form) | "all" (every hole 3.5 mm+, this part only)}
-        kh = kh.get(mname, kh.get(cfg.part(e["objects"][0])) if e["objects"] else None) or False
-    keeper =(all_hole_keeper if kh == "all" else fallback_hole_keeper if fallback or kh else flush_hole_keeper)(objs_e)
-    dr = getattr(cfg, "DECIMATE_RATIO", {})  # mesh datablock name first (generic part names repeat), then part name
-    fixed = dr.get(mname, dr.get(cfg.part(e["objects"][0]))) if e["objects"] else dr.get(mname)
-    kept = []
-    plugged, tris = build.prep_for_decimate(me, plug_max=8e-3, normals=normals, keep=keeper, kept=kept,
-                                            weld_dist=getattr(cfg, "MERGE_DIST", None))
-    e["holes_plugged"] = plugged
-    kept = build.round_hole_points(me)  # every round hole still open (kept small ones and larger ones up to 80 mm)
-    if kept:
-        e["hole_points_kept"] = len(kept)
-    ratio = target / max(tris, 1)
-    ratio = None if ratio >= 0.85 else max(round(ratio, 3), 0.05)
-    big = mesh_diag_mm(me) > 150
-    if big and tris > 400:
-        ratio = min(ratio or 1.0, 0.2)
-    # quality check: Collapse can tear thin or noisy CAD (encoder housings, motor covers) into spikes, flip faces,
-    # or chew kept holes into triangles at the target count; raise the ratio until none of that happens
-    tol_mm = max(0.5, 0.012 * mesh_diag_mm(me))
-    if big:
-        tol_mm = min(tol_mm, 1.0)  # large parts start low, so hold them to an absolute 1 mm
-    e["decimate_err_mm"] = None
-    if fixed is not None:
-        ratio = fixed if fixed < 0.7 else None
-        if ratio is not None:  # fixed ratios skip the loop, but record what they do
-            err, bf, k95 = collapse_eval(me, ratio, kept)
-            e.update(decimate_err_mm=round(err, 2), backface_pct=[round(build.backface_pct(me), 1), round(bf, 1)])
-    bf0 = build.backface_pct(me) if ratio is not None and fixed is None else 0.0
-    # hidden / replaced parts only need the distance check (orientation and holes don't show)
-    in_review = all(on in DUP or on in HID_A or on in HID_B or on in BARELY or on in REPLACED for on in e["objects"])
-    ratio0, tried = ratio, []
-    bf_lim = bf0 + max(1.0, 0.15 * bf0)
-    while ratio is not None and fixed is None:
-        err, bf, k95 = collapse_eval(me, ratio, kept)
-        tried.append((ratio, err, bf, k95))
-        e["decimate_err_mm"] = round(err, 2)
-        e["backface_pct"] = [round(bf0, 1), round(bf, 1)]
-        e["kept_hole_err_mm"] = round(k95, 2) if kept else None
-        # kept holes may go hex-like (0.35 mm on a 4-5 mm hole), not triangular (~1 mm)
-        looks_ok = in_review or (bf <= bf_lim and k95 <= 0.35)
-        if err <= tol_mm and looks_ok:
-            break
-        if err <= tol_mm and ratio * 1.5 > 3 * ratio0:
-            # the extra triangles did not fix it (faces flipped by the hole plugs, not by Collapse: swerve plate
-            # WCP-1110-002 stayed at ~1.5% from 0.15 to 0.32): take the cheapest ratio that is no worse
-            ok = [t for t in tried if t[1] <= tol_mm]
-            ratio, err, bf, k95 = min(ok, key=lambda t: (round(max(0.0, t[2] - bf_lim) * 2) / 2,
-                                                         round(max(0.0, t[3] - 0.35), 1), t[0]))
-            e.update(decimate_err_mm=round(err, 2), backface_pct=[round(bf0, 1), round(bf, 1)])
-            e["note"] = ((e.get("note") or "") + "; orientation/hole checks capped, cheapest no-worse ratio kept").lstrip("; ")
-            break
-        ratio = round(ratio * 1.5, 3)
-        if ratio >= 0.85:
-            ratio = None
-    e["ratio"] = ratio
-    for on in e["objects"]:
-        o = bpy.data.objects.get(on)
-        if o:
-            add_decimate(o, ratio)
+PAR.simplify()
 
 # ------------------------------------------------------------------ final shading pass (owner's step)
 # Limited Dissolve (<=5 deg) as the last geometry step; live Collapse objects get it as a Decimate (Planar)
@@ -1576,4 +1671,5 @@ for me_ in bpy.data.meshes:
     me_.polygons.foreach_set("material_index", remap[np.clip(mi, 0, len(remap) - 1)]); me_.update()
 log("unused material slots dropped:", n_slots)
 bpy.ops.wm.save_as_mainfile(filepath=OUT, copy=False)
+log("fits", dict(align.FIT_STATS))
 log("saved", OUT)

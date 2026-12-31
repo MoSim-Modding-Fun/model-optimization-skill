@@ -15,28 +15,44 @@ holds only module configs and `rexample.py`, a commented template. Paths (the as
 ## 1. Running a robot
 
 ```bash
-TK=<skill>/toolkit; S=<skill>/scripts; W="<robot>/_work"; SRC="<robot>/<source>.blend"
-export ROBOT=<name>                                                    # robots/r<name>.py
-# 0. prep: orig_names.json, tf_src.json, cad_mats.json, weld, explode cfg.EXPLODE -> $W/exploded.blend
-"$S/bl.sh" "$SRC" --python "$TK/prep.py" -- "$W"
-# 1. visibility (~1–5 min; absolute paths: a relative output path fails under the guard)
-"$S/bl.sh" "$W/exploded.blend" --python "$TK/vis.py" -- "$W/vis.json" 80 1400
-# 2. simplify (~10–45 min; planning, library fits and hole ray tests dominate)
+TK=<skill>/toolkit; S=<skill>/scripts; W="<robot>/_work"; SRC="<robot>/<source>.blend"; ROBOT=<name>   # robots/r<name>.py
+# prep: orig_names.json, tf_src.json, cad_mats.json, weld, explode cfg.EXPLODE -> $W/exploded.blend
+ROBOT=$ROBOT "$S/bl.sh" "$SRC" --python "$TK/prep.py" -- "$W"
+# everything else: several Blenders at once, sized to the free memory (it guards itself: never through guard.sh / bl.sh)
+python3 "$TK/run.py" vis+before "$W" --robot $ROBOT                 # once per source: vis.json, the CAD's own pictures
+python3 "$TK/run.py" pipeline+qa "$W" run1 --robot $ROBOT           # run1/ready.blend (coloured), run1/final.blend, all checks
+python3 "$TK/run.py" colour+qa "$W" run1 --robot $ROBOT             # after a change in colours.json
+python3 "$TK/run.py" shots "$W" run1 "<robot>/<name> - review/objects" --robot $ROBOT      # per-object images, at the end
+```
+
+Start it with `run_in_background`. Measured on a 16-thread machine with ~16 GB free: pipeline 1.5-4 min for robots of 330-740
+unique parts (16-30 min one part after another), a rerun with few changes 15-25 s, visibility 80 s, the QA pictures 10 s, all
+checks 45 s. `--plan` shows the size it would use; `--classic` runs the old single-process code, to compare
+(slow: its library fits also need far more memory, so don't combine it with several workers); `--no-cache` redoes every part.
+
+**Reruns only redo what changed** (`_work/cache/`): a part is reused when its mesh, its settings, the toolkit's code and
+everything near enough to cover its holes are the same. Library fits are stored too. Deleting the folder is always safe.
+
+**Robot-specific steps** are picked up from `_work/` when they exist: `steps.json` (toolkit steps between the pipeline and
+implode: modules placed, chains joined), `post.py`, `colours.json`, `assemble.py`, `patch.py` (see the header of `run.py`).
+
+Single steps, for a test on a few parts:
+
+```bash
+export ROBOT=<name>
+"$S/bl.sh" "$W/exploded.blend" --python "$TK/vis.py" -- "$W/vis.json" 80 1400      # absolute paths: a relative output path fails under the guard
 "$S/bl.sh" "$W/exploded.blend" --python "$TK/pipeline.py" -- "$W/vis.json" "$W/run1/out.blend" "$W/run1/report.json"
-# 3. exploded pieces back into their objects, final dissolve + shading + colour sync
 "$S/bl.sh" "$W/run1/out.blend" --python "$TK/implode.py" -- "$W/run1/imploded.blend"
-"$S/bl.sh" "$W/run1/imploded.blend" --python "$TK/phase3.py" -- "$W/run1/final.blend" "$W/run1/phase3.json" --cad-mats "$W/cad_mats.json"
-# 4. QA renders
+"$S/bl.sh" "$W/run1/imploded.blend" --python "$TK/phase3.py" -- "$W/run1/phase3.blend" "$W/run1/phase3.json" --cad-mats "$W/cad_mats.json"
 "$S/bl.sh" "$SRC" --python "$TK/render_pairs.py" -- before "$W/run1/pairs.json" "$W/run1/pairs"   # once per source
 CULL=1 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/render_pairs.py" -- after "$W/run1/pairs.json" "$W/run1/pairs"   # culled like Unity
 LOCK=0 "$S/guard.sh" python3 "$TK/make_sheets.py" "$W/run1"
-"$S/bl.sh" "$SRC" --python "$TK/compare.py" -- "$W/cmp/before" 0 clean
 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/compare.py" -- "$W/cmp/run1" 1
-# 5. checks
 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/verify.py" -- "$W/orig_names.json" "$W/run1/verify.fbx"
 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/tfcheck.py" -- check "$W/tf_src.json" "$W/orig_names.json"
 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/report.py" -- "$W/run1/report.json" "$W/run1/report.csv" "$W/run1/totals.json"
 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/hexcheck.py" -- "$SRC" "$W/run1/hexcheck.json"
+# not part of run.py qa: run them when a claim needs them
 "$S/bl.sh" "$W/run1/final.blend" --python "$TK/capvis.py" -- "$SRC" '["<object>", ...]' "$W/run1/capvis.json"
 "$S/bl.sh" "$SRC" --python "$TK/tubevis.py" -- "<object>" "$W/tv/<object>"
 ```
@@ -61,7 +77,7 @@ names, parents, transforms and collections never change.
    copies z-fight in the id renders). Ids are 12 bits: at most 4,095 mesh objects.
 3. **Method per mesh**, first match wins, each before the next for a reason:
    1. The owner's own modifier stack → keep. `KEEP_AS_IS`, or ≤ 30 tris → unchanged.
-   2. `LIB_RULES` / `LIMELIGHT_PARTS` → **library swap** (PCA + ICP over 48 starts; accepted under 3 mm mean
+   2. `LIB_RULES` / `LIMELIGHT_PARTS` → **library swap** (48 rough starts, then every 6° around the part's own axis, the best poses judged on the exact surface; repeated copies share one fit; accepted under 3 mm mean
       distance; among fits within 10 % of the best, the rotation closest to identity). Library before geometry: a
       motor's identity matters more than its tessellation.
    3. Box tube (`cfg.is_tube`) → **procedural tube**: outer box, wall thickness from the end cap (or from the inner side
@@ -122,6 +138,7 @@ names, parents, transforms and collections never change.
 | `SEE_THROUGH_GROUPS` | Groups that never hide anything and fill no hole (clear panels; objects a game prefab never draws). |
 | `LIB_RULES` | `(part or mesh name, library .blend relative to Components/, asset object name)`. |
 | `LIB_FLIP`, `LIB_MAX_MM`, `LIB_NUDGE_MM` | Per part: a turn about the asset's own axis (`"X"`, `"Z90"`, `"X+Z90"`…), a fit limit instead of 3 mm, a world-mm shift. |
+| `LIB_EXACT_FIT`, `LIB_EXACT_TOL_MM` | Opt-in (default off): `True` or a set of part names. A `LIB_RULES` swap whose asset file keeps the CAD it was built from in its `HP` collection gets its ICP pose refined by fitting that HP copy onto the CAD part from flip × roll seeds (`align.exact_fit`); p95 under the tolerance (default 0.01 mm) replaces the pose (and `LIB_FLIP`), else the ICP fit stays. Report rows carry `exact_fit`. `SIMPLIFY_LIB_EXACT_FIT=1` turns it on for one run. |
 | `LIB_ABSORB` | `{library part: {other part names}}` swallowed by the swapped body → REVIEW. |
 | `LIB_ASSEMBLIES` | Multi-piece swaps: `select`, `groups`, `target: "largest"` or `anchor` + `object`, `lib`, `asset`, `label`, `flip`, `max_mm`, `bbox_tiebreak`. |
 | `LIB_COMBOS` | `{part: [(gearbox lib, asset), (motor lib, asset)]}` for a gearbox + motor in one mesh. |
@@ -156,9 +173,10 @@ names, parents, transforms and collections never change.
 
 | Group | Scripts |
 |---|---|
-| Core | `pipeline.py`, `vis.py`, `geo.py`, `build.py`, `align.py`, `shading.py`, `libcombo.py`, `paths.py` |
+| Core | `run.py` (every step, in parallel), `parallel.py`, `rays.py` (hole visibility rays), `partscene.py` (one-part render scene), `pipeline.py`, `vis.py`, `geo.py`, `build.py`, `align.py`, `shading.py`, `libcombo.py`, `paths.py` |
 | Prep / big CADs | `prep.py`, `explode.py`, `explode_inst.py` (every copy merged into one mesh: split + share copies by shape), `implode.py` (its join cache keys on piece meshes AND matrices), `phase3.py`, `cleanup/` (Phase 1), `glb_import.py`, `zup_root.py` (rootless +Y-up work copy and restore), `step_import.py`, `step_build.py`, `fbx_import.py`, `split_extract.py` |
 | Special builders | `chainloop.py`, `chain_join.py`, `majlathe.py` (majority lathe: cups kept with their boss), `remodel.py`, `clean_remodel.py`, `patch_final.py` (edit a finished file: Collapse ratios, per-piece hex, plug + stepped), `patch_slab.py` (`remodel.slab_union` rebuilds of named pieces patched into a finished run) |
+| Colours | `colour.py`, `colours.py` (owner's answers), `finishes.json`, `coloursheet.py`, `lettering.py`, `pdf_photos.py`, `photo_colour.py`, `photo_match.py`, `unity_remap.py`, `add_finishes.py`: see [colours.md](colours.md) |
 | Library and assets | `module_fit.py` (library modules without module empties), `part_extract.py`, `elec_asset_lib.py` (silhouette outlines, prisms, TRANSFER Booleans), `tbe_asset.py` (REV Through Bore Encoder), `din_switch_asset.py` (DIN-rail Ethernet switch), `asset_finalize.py` (slots, metadata, preview, write into the library, refuses to overwrite), `compliant_widen_asset.py` (every colour variant of a compliant wheel at another width), `wheel_asset_cad.py`, `wheel_asset.py`, `flex_widen_asset.py`, `vectored_asset.py`, `omni_asset.py`, `cam_asset.py`, `cam_finish.py`, `limelight2_asset.py`, `limelight3g_asset.py`, `limelight3a_asset.py`, `fan_asset.py`, `kraken_cap_asset.py`, `asset_prune.py`, `gapcheck.py`, `render_collection.py`, `swerve_*.py`, `mk4n_*.py`, `mk5n_*.py`, `x2i_*.py`, `kit_*.py` |
 | Drop-ins | `game_restore.py`, `fbx_dropin.py`, `game_remake.py`, `fbx_normals_check.py`, `unity_probe/` |
 | QA | `render_pairs.py`, `rerender_pairs.py` (AFTER tiles of a few pairs after a patch), `review_sync.py` (REVIEW status from the file into report.json before the sheets), `make_sheets.py`, `sheets.py`, `compare.py`, `verify.py`, `tfcheck.py`, `report.py`, `rundiff.py`, `libcheck.py`, `hexcheck.py`, `capvis.py`, `tubevis.py`, `flip_backfacing.py`, `pick.py`, `part_shots.py`, `context_shots.py`, `decision_shot.py`, `object_shots.py`, `object_compose.py`, `snap_state.py` (diff two saves), `finalize_mats.py`, `zfight.py` (point-sampled coplanar overlap vs a CAD baseline), `zf_nudge.py` (fix its pairs in the finished piece file: coplanar faces 0.15 mm in, or a library object moved off the face) |

@@ -1,14 +1,19 @@
 # Visibility pass: unique flat colour per mesh object, ortho renders from a Fibonacci sphere of directions.
+#   vis.py -- <vis.json> <views> <px>
+# SIMPLIFY_SHARD=k/n does an even part of all views and writes <vis.json>.<k> for run.py to add up. Each group pass
+# renders from a scene that holds only that group (partscene.py).
 import bpy, numpy as np, json, sys, math, os, time
 from mathutils import Vector
 SCR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCR)
-import robots
+import robots, partscene
 cfg = robots.load()
 group_of = cfg.group_of
 args = sys.argv[sys.argv.index("--")+1:]
 OUT = args[0]; NVIEWS = int(args[1]); RES = int(args[2])
-sc = bpy.context.scene
+src = bpy.context.scene
+ps = partscene.PartScene(src); sc = ps.scene
+K, N = partscene.shard()
 sc.render.engine = 'BLENDER_WORKBENCH'
 sc.render.resolution_x = sc.render.resolution_y = RES
 sc.render.film_transparent = True
@@ -22,7 +27,7 @@ sc.view_settings.view_transform = 'Raw'; sc.view_settings.look = 'None'; sc.view
 sc.render.image_settings.file_format = 'PNG'; sc.render.image_settings.color_mode = 'RGBA'; sc.render.image_settings.color_depth = '8'
 cam = bpy.data.cameras.new("viscam"); co = bpy.data.objects.new("viscam", cam); sc.collection.objects.link(co); sc.camera = co
 cam.type = 'ORTHO'
-meshes = [o for o in sc.objects if o.type == 'MESH']
+meshes = ps.meshes
 idx = {o.name: i+1 for i, o in enumerate(meshes)}
 def enc(i): return ((i & 15)*16+8)/255, (((i>>4)&15)*16+8)/255, (((i>>8)&15)*16+8)/255
 for o in meshes: o.color = (*enc(idx[o.name]), 1)
@@ -38,8 +43,7 @@ def fib(n):
         pts.append(Vector((r*math.cos(th), r*math.sin(th), z)))
     return pts
 dirs = fib(NVIEWS)
-tmp = OUT + ".tmp.png"
-dg = bpy.context.evaluated_depsgraph_get()
+tmp = OUT + (f".{K}" if N > 1 else "") + ".tmp.png"
 def world_bounds(objs):
     mn = Vector((1e9,)*3); mx = Vector((-1e9,)*3)
     for o in objs:
@@ -47,9 +51,9 @@ def world_bounds(objs):
             w = o.matrix_world @ Vector(c)
             mn = Vector(map(min, mn, w)); mx = Vector(map(max, mx, w))
     return mn, mx
-def run_pass(show):
+def run_pass(show, dirs):
     sset = set(o.name for o in show)
-    for o in meshes: o.hide_render = o.name not in sset
+    ps.show(show)
     mn, mx = world_bounds(show); ctr = (mn+mx)/2; R = (mx-mn).length/2
     cam.ortho_scale = 2*R*1.02; cam.clip_start = 0.01; cam.clip_end = 6*R+1
     maxpx = np.zeros(len(names), np.int64); sumpx = np.zeros(len(names), np.int64); nviews = np.zeros(len(names), np.int64)
@@ -73,11 +77,22 @@ res = {"groups": {g: [o.name for o in os_] for g, os_ in groups.items()}, "passe
 # them out; their pixel counts come from their own group pass (the pipeline's occluders are the "main" group anyway).
 SEE = set(getattr(cfg, "SEE_THROUGH_GROUPS", ()))
 t = time.time()
-r, mpp = run_pass([o for o in meshes if group_of(o) not in SEE]); res["passes"]["full"] = {"px": r, "mm_per_px": mpp}
-print("full done", time.time()-t, "mm/px", mpp, flush=True)
-for g, os_ in groups.items():
-    r, mpp = run_pass(os_); res["passes"][g] = {"px": r, "mm_per_px": mpp}
-    if g in SEE:
-        res["passes"]["full"]["px"].update(r)
-    print(g, len(os_), "done", time.time()-t, "mm/px", mpp, flush=True)
-json.dump(res, open(OUT, "w"))
+passes = [("full", [o for o in meshes if group_of(o) not in SEE])] + list(groups.items())
+# share the views out by cost (a pass's triangles plus a fixed part per image), in one run of views per process
+cost = [0.15 + 2.5e-8 * sum(len(o.data.loops) for o in os_) for _, os_ in passes]
+edges = np.concatenate(([0], np.cumsum(np.repeat(cost, NVIEWS))))
+shard_of = np.minimum((edges[:-1] / edges[-1] * N).astype(int), N - 1)
+for i, (g, os_) in enumerate(passes):
+    mine = [d for j, d in enumerate(dirs) if shard_of[i * NVIEWS + j] == K]
+    if not mine:
+        continue
+    r, mpp = run_pass(os_, mine)
+    res["passes"][g] = {"px": r, "mm_per_px": mpp}
+    print(g, len(os_), "objects,", len(mine), "views done", round(time.time() - t, 1), "mm/px", mpp, flush=True)
+if N == 1:
+    for g in SEE & set(groups):
+        res["passes"]["full"]["px"].update(res["passes"][g]["px"])
+    json.dump(res, open(OUT, "w"))
+else:
+    res["see"] = sorted(SEE & set(groups))
+    json.dump(res, open(f"{OUT}.{K}", "w"))

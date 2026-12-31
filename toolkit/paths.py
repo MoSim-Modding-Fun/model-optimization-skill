@@ -112,6 +112,9 @@ def font(bold=False):
     if sys.platform.startswith("win"):
         d = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
         cands = [os.path.join(d, "arialbd.ttf" if bold else "arial.ttf"), os.path.join(d, "segoeuib.ttf" if bold else "segoeui.ttf")]
+        # forward slashes: ImageMagick run from Git Bash read "C:\WINDOWS\Fonts\arial.ttf" as "C:WINDOWSFontsarial.ttf"
+        f = _first(cands)
+        return f.replace("\\", "/") if f else "Arial"
     elif sys.platform == "darwin":
         cands = ["/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
                  "/Library/Fonts/Arial Bold.ttf" if bold else "/Library/Fonts/Arial.ttf"]

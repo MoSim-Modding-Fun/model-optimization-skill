@@ -23,6 +23,11 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   Retention Plate" made a disc; "belt" in "Bottom Belt Gearbox Plate" made a belt; a "nut" keyword lathed a square nut
   strip into a rod (nuts pass the hex test anyway, don't add "nut"). Nothing named "plate" is ever lathed: a sprocket
   named "… Plate Sprocket" was decimated with all its teeth; force `"lathe"` for such parts.
+- **Every config knob the pipeline reads with plain attribute access must exist** in a new robot config, even empty.
+  A config without `LIMELIGHT_PARTS` made every mesh fail planning (AttributeError) and a whole run was wasted; copy
+  the template rather than writing a config from scratch.
+- **Owner rules that count "the robot's X total" apply to every X**: after pinning the two heaviest rivet types as head
+  cylinders, three lighter types stayed full lathes until a later run. List every part the rule covers when you pin it.
 - **Names lie.** A part called "…Chain" was a clamp block; "Wheel, …, Bearing Bore" is a hub; a "Kraken … Back Cap" was a
   printed cover. Check a render before trusting a name for method detection.
 - **Generic names cover unrelated parts** ("Part 40" = a motor in one module and a spacer in another; "Part 1" = a
@@ -93,6 +98,11 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   `remodel.slab_union` gave 2.0–2.3k tris with every hole as a hexagon, but at one thickness only (the `slab_union`
   item above). A pinned `DECIMATE_RATIO` of 0.25 with `"all"` holes kept a two-thickness plate's holes round at 1.9k.
   Check the report's tris after any keep-holes change.
+- Several separate elements in one file (field elements metres apart): `vis.py` frames the whole scene, so small parts
+  fall under the "barely visible" pixel limit. Save one file per element, run `vis.py` on each (about 1.5 mm per pixel)
+  and merge the `groups` and `passes` into one `vis.json`. Parts of one element are then never hidden by its neighbour.
+- A STEP can lose the opacity of clear panels (they arrive plain white). Put them in a `SEE_THROUGH_GROUPS` group before
+  the visibility pass, or everything behind them goes to review.
 
 ## 3. Lathes and round parts
 
@@ -106,6 +116,9 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   with a floor and a boss (not spoked gears: 24 cuts miss narrow spokes and leave a floating hub); the majority lathe
   (`majlathe.py`: a cell is solid where > 50 % of the circumference is material) keeps a recessed cup with its boss and
   drops ribs; give it only to instances whose cup faces open space.
+- **`"section lathe"` can lose one step of a long stepped tube** and join the rings with a cone (a 197 mm tube with a
+  raised middle came out conical). `hexcheck` and the open-edge count don't see it; capvis and a side-by-side picture
+  do. Give such a tube its own `BUILDERS` entry with the profile measured from the CAD (512 tris, no visible error).
 - **Two rings in one mesh** (tapered roller cup + cone) get bridged into one tube: lathe each island on its own axis.
 - **Bores**: "largest sector minimum" over sparse samples jumped to the next surface (a spoked gear became a bare ring);
   sectors above 1.35× the median are ignored now. A bore capped flush with a shaft end z-fights: left open; the test is
@@ -166,6 +179,17 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   slabs with the mitre and every hole (0.01 mm, 250–530 tris). **`FORCE_METHOD` does not beat `is_tube`** (the tube
   test runs first): return False from `is_tube` for those meshes too.
 
+- An L-angle filter on box tubes ("walls on only 2 of 4 sides") misread 2x1 tubes whose narrow walls are drilled
+  every 0.5 in: the drilled wall kept ~25 % of a wide wall's area. Count a wall as present above ~8 % of the widest, and
+  check every long part that came out as a 32-tri profile extrusion: that is a tube that lost all its holes.
+
+- **Short box tubes whose length equals a side** (a 2 in long 2x1 tube) fail the usual `is_tube` length test (> 3x the
+  section) and fall to decimate, which tears the holes it half keeps into slivers. Plugging every hole instead hid
+  some that are seen (vis up to 0.17); keeping them at CAD resolution cost ~5.8k tris. `analyse_tube` also returns None
+  on them: two sides of the bounding box are equal, so the axis is ambiguous. What worked was stretching the CAD mesh
+  x3 along each axis in turn and keeping the axis where `analyse_tube` gives 4 walls with `L` on that axis. Then
+  `build_tube` with every hole, and the inverse scale on the result: 24 holes in 1,000 tris, closed, holes ~5 mm.
+
 ## 6. Plates
 
 - **Loop tracing** walks boundary edges, not vertices, and doesn't trust face winding (pinch vertices, mixed winding).
@@ -210,6 +234,10 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   erases small letters. Keep the part out of the pipeline and Collapse it with a vertex group: weight 0 on the letter
   material's faces plus 2 rings, weight 1 elsewhere, `vertex_group_factor` 1, from the welded CAD mesh. (A vertex group
   that marks holes does NOT protect them: the plain group stopped decimation, the inverted one flipped faces.)
+- **The lettering recipe fails on toothed pulleys with lettering in a recessed face**: the vertex-group Collapse
+  (ratio 0.15) shredded the body into shards, and a lathe body with the CAD's letter faces added buried the letters
+  (the remodel closes the recess) and let the hex insert poke out of the round bore. Before spending on it, render
+  the part in place: lettering facing a side plate is invisible, and the plain lathe is the default then.
 - **Big curved parts**: choose the ratio from rendered error (`part_shots.py` ratio sweep + `magick compare -metric
   MAE`, 3 views, take the knee), not the lowest ratio that holds the shape. Bands of 400–800 mm needed 0.12–0.15, not
   ~0.05. Constant-section rings: a true revolve with analytic normals baked as custom normals (no shading modifiers on
@@ -217,6 +245,11 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Fused vendor housings**: ratios are relative to the export's density; match tri counts across exports.
 - Retune live Collapse ratios in the finished file (`patch_final.py`) and check each in renders (0.06 closed a slit,
   0.025 made a dome lumpy).
+
+- `DECIMATE_KEEP_HOLES = "all"` can cost a lot on one dense pocketed block (one part went 627 -> 11,370 tris):
+  diff the decimated parts against the previous run and list only the parts whose holes the review named.
+- "Already light" compares with 8 triangles per mm of diagonal, so a 10 cm bent clip keeps 830 triangles, times its copies.
+  Set `DECIMATE_LIGHT_FRAC` high and give such parts a `DECIMATE_RATIO` (0.3 kept holes and bends).
 
 ## 8. Shading, normals and z-fighting
 
@@ -238,6 +271,9 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Library meets library by fit coincidence**: 3 of 8 motors on library swerve modules had their top flush with a
   module face (the CAD had no overlap); the tops tilt ~0.15° from the fit, so a 0.15 mm move left part of one disc
   coplanar: 0.3 mm. Check the motor's other end: moving one up put its shaft end flush with a pinion.
+- **`zfight.py` on the whole CAD runs out of memory** (10M tris passed a 3.9 GB cap): run it on the result, then on the CAD
+  with `ZF_RUN=<run.json>`, which loads only the listed objects (`run.py qa` does both). `zf_nudge.py` skips objects with
+  a live Decimate; for those pairs nudge the other object (swap a and b), e.g. the plate under a decimated bracket.
 - **`zfight.py` pairs of 1–3 samples change from run to run** (random samples): confirm with `zf_nudge.py`'s hit count
   or a 3000–6000 sample probe; edge slivers of a few mm² between stacked plates are not worth a fix.
 - **Unity culls back faces; Blender's renders don't**: QA "after" renders with culling.
@@ -248,10 +284,16 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Chain = one loop**: a closed band along the run's centreline (averaged over a pitch), offset ± half the plate height,
   extruded over the width (a 92-link run: 36,960 → 344 tris). Runs exported as separate links: join each run's CAD links
   once, build the loop, move the links to REVIEW. Chain links must not occlude: a chain through a slot closed the slot.
+- **Grouping separate chain links into runs**: union-find on link centres < 9 mm splits one loop at the points where
+  links turn round a sprocket (a 70-link loop came out as runs of 32 + 25 + 8 + 3 + 2). Merge runs of <= 30 links into
+  a run with the same parent whose nearest link is < 25 mm away, then check the counts are symmetric left/right.
 - **Belts**: inner loop = outer loop offset by the back + land thickness measured to the outer polyline *segments* (long
   straight spans have no vertices: belts came out 1.5–1.8× too thick); faces taken regardless of facing (mixed
   winding); raised lettering on a belt's face gives extra loops (fall back to the face with exactly two). Toothed belts
   that aren't named belts get the plate rebuild with their teeth: sweep shapes, not only names.
+- **Open chain runs**: a chain that runs through an in-line tensioner (the two chain ends bolted to a block) is an
+  open run in the CAD. The chain join then fails with "no inner opening". Bridge the gap in the joined links input with a
+  few copies of the end links before joining, and say in the review brief that the loop crosses the tensioner on purpose.
 - **Springs**: fit the helix pitch and phase on the wire's outermost points (all points smear the phase), coil body from
   slices with points all round the axis, end loops by PCA plane + circle; hooks must not read as coil.
 - **Compliant wheels**: broken CAD tessellation fans triangles across a window; repair by circular pattern, never fill a
@@ -260,6 +302,9 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 
 ## 10. Materials and colours
 
+How the colours are done: [colours.md](colours.md).
+
+- **Clear finishes without a Principled BSDF export solid**: check the opacity in the FBX, not in Blender.
 - **Planar dissolve stops at material borders** (`delimit` material), or bumper lettering smears into one colour.
 - **Linked library materials** leak into outputs: make everything local before saving.
 - **Empty material slots** export as empty FBX materials: drop them (non-drop-in). A drop-in keeps them (filler
@@ -268,6 +313,12 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
 - **Unity URP reads only the FBX diffuse colour** (no metallic): a white metallic finish shows white.
 - **Workbench renders metallic finishes near-black**: set metallic 0 for QA renders; compare face areas per material
   before reporting a colour bug.
+- **One mesh can hold two real parts** (a coloured plate plus a loose bare tube): a colour rule paints both. Look for
+  a finish on a loose piece far from the rest, then give its faces their own slot in the robot's `patch.py`.
+- **Lettering offsets count from the middle of the object, not of the robot**: on a two-piece bumper, compute the shift
+  per half, or the number hangs over the edge.
+- **Filler inside a cover** (pool noodles in bumper fabric) can poke through by under a millimetre in the CAD and show
+  as pale streaks: move it to review instead of nudging faces.
 - **Viewport colours** of materials appended after the pipeline stay at 0.8: sync from the Principled BSDF at assembly.
 
 ## 11. Library fits
@@ -300,6 +351,12 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   lacks as one-sided face offsets (a docked controller +13.4 mm, an encoder's back cover +4.8 mm). Read those against
   the assembly before flipping anything; a moved colour centroid is the stronger hint.
 
+- Materials read off an evaluated mesh (`ob.evaluated_get(dg).to_mesh()`) are copy-on-write copies: assigned to a real
+  mesh they save as empty slots (placed library modules came out uncoloured, black in renders). Use `mat.original`.
+- A face nudge (`zf_nudge.py`) can push the moved face onto a third part: rerun the z-fight check after every nudge.
+- Never run a second Blender job next to a pipeline run on a small machine, even a "tiny" fit test: the guard killed
+  the pipeline when free memory fell to 1.4 GB.
+
 ## 12. Files, matrices and Blender API
 
 - **Record world matrices before moving pieces**; objects in excluded collections and appended-but-unlinked objects
@@ -328,3 +385,18 @@ one rerun or review round. Tool behaviour is described as of the current toolkit
   `depsgraph.update()`) before evaluating a Boolean on an object created in the same script.
 - **Blender 5 keeps names over 63 bytes** (77-byte glTF node names arrived whole); older notes about 63-byte cuts apply
   to the FBX importer.
+
+## Lessons: Onshape glTF with two mechanism versions and loose top-level copies
+- Loose parts at the top level of an Onshape assembly can be stale copies of parts that also live in a sub-assembly
+  (a gearbox block and its motor overlapping the sub-assembly's own stack). Run a world-bbox overlap scan (overlap > 50 %
+  of the smaller, similar volume) and the CAD z-fight baseline; coincident twins go to `EXTRA_DUPLICATES`.
+- Two plates in the same slab are not twins unless their outlines match: hiding the "duplicate" cut a visible notch into
+  an outer plate. Check the bbox and thickness (1 mm offset) and render with REVIEW hidden before calling it a duplicate;
+  coplanar CAD plates are better nudged apart (`zf_nudge.py` faces 0.15 mm) than hidden.
+- `LIB_FLIP` once had no effect on a library battery fitted end-for-end (same pose before and after). Check the result
+  by colour-region centroids; the fallback is turning the mesh data 180 deg about the world vertical through its bbox
+  centre in a post step (object transform untouched).
+- A `sectioned` rebuild of a short hex output shaft left its hex end open (see-through at the bore). For small parts a
+  rebuild breaks, the dissolved CAD mesh (planar dissolve 5 deg) is the safe fallback.
+- phase3 / assemble can leave CAD-material duplicates named with the last name field cut to `.001`
+  (`..._0.000000_0.001`): the assemble merge looks only for `name.rsplit(".")[0]`; match on the name prefix + colour.

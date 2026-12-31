@@ -131,6 +131,9 @@ elif MODE == "place":
             for p in m.polygons:
                 F.append(tuple(base + i for i in p.vertices))
                 mt = m.materials[p.material_index] if p.material_index < len(m.materials) else None
+                # an evaluated mesh lists evaluated (copy-on-write) materials: assigning those to a real mesh leaves
+                # empty slots after save (the placed modules came out uncoloured), so vote with the originals
+                mt = mt.original if mt is not None else None
                 if mt not in mats:
                     mats.append(mt)
                 M.append(mats.index(mt))

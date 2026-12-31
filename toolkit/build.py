@@ -883,24 +883,38 @@ def level_loops(me, d, tol=5e-5, ignore_sign=False):
     return out
 
 
+_EDGES = {}
+
+
+def _loop_edges(loops):
+    """(start, end) points of every edge of a set of closed loops, kept for the next call with the same arrays."""
+    loops = list(loops)
+    if not all(isinstance(L, np.ndarray) for L in loops):
+        loops = [np.asarray(L, float) for L in loops]
+    k = tuple(map(id, loops))
+    r = _EDGES.get(k)
+    if r is None:
+        if len(_EDGES) > 4000:
+            _EDGES.clear()
+        r = _EDGES[k] = (loops, np.vstack(loops), np.vstack([np.concatenate((L[1:], L[:1])) for L in loops]))
+    return r[1], r[2]
+
+
 def parity_inside(points, loops):
     """Even-odd inside test of many points against a set of loops (vectorised)."""
     P = np.asarray(points)
     if len(P) == 0:
         return np.zeros(0, bool)
-    E0 = np.vstack([L for L in loops])
-    E1 = np.vstack([np.roll(L, -1, axis=0) for L in loops])
+    E0, E1 = _loop_edges(loops)
     inside = np.zeros(len(P), bool)
     CH = 4000
     for s in range(0, len(E0), CH):
         a, b = E0[s:s + CH], E1[s:s + CH]
-        y = P[:, 1:2]
-        x = P[:, 0:1]
-        cond = (a[None, :, 1] > y) != (b[None, :, 1] > y)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            xc = (b[None, :, 0] - a[None, :, 0]) * (y - a[None, :, 1]) / (b[None, :, 1] - a[None, :, 1]) + a[None, :, 0]
-        cross = cond & (x < xc)
-        inside ^= (cross.sum(1) % 2).astype(bool)
+        # only the edges that cross a point's height are worked out (usually a handful of thousands)
+        i, j = np.nonzero((a[None, :, 1] > P[:, 1:2]) != (b[None, :, 1] > P[:, 1:2]))
+        if len(i):
+            xc = (b[j, 0] - a[j, 0]) * (P[i, 1] - a[j, 1]) / (b[j, 1] - a[j, 1]) + a[j, 0]
+            inside ^= (np.bincount(i[P[i, 0] < xc], minlength=len(P)) % 2).astype(bool)
     return inside
 
 

@@ -111,13 +111,18 @@ one-colour bearings, `PRE_WELD_M`, caps only where the CAD had one). Every knob:
 
 ### 5. Runs
 
-Order: prep → `vis.py` → `pipeline.py` → `implode.py` → `phase3.py` → robot-specific post steps (library modules
-placed, chain loops joined, recolours, patches) → QA renders (commands: references/toolkit.md §1). Put a whole run under
-ONE guarded call (`LOCK=1 MEM=5G "$S/guard.sh" bash _work/run.sh runN`, template in references/runs-and-delivery.md §3),
-started with the Bash tool's `run_in_background`; wait for its notification or a done-file, never with a `pgrep -f` loop.
+Order: prep → visibility → pipeline → implode → phase 3 → robot-specific post steps → colours → QA renders and checks.
+`run.py` does all of it after prep, with several Blenders at once and only for the parts that changed:
+`python3 "$TK/run.py" vis+before "$W" --robot <name>` once, then `… run.py pipeline+qa "$W" runN --robot <name>`
+(references/toolkit.md §1). It guards itself: call it directly, with the Bash tool's `run_in_background`; wait for its
+notification, never with a `pgrep -f` loop.
 Never edit a script while it runs. Expect 3–10 runs; between runs, test fixes on 1–5 parts with a small script before a
 full run, and patch small changes into the finished file instead of rerunning. After every run, diff it per object
 against the previous one (`"$TK/rundiff.py"`). Lessons per part type: [references/gotchas.md](references/gotchas.md).
+
+**Colours**: photos first, then the robot's `_work/colours.json`; every visible part gets a library finish chosen by name,
+colour and material; belts and pulleys always their timing finishes; guesses are shown on a numbered sheet the owner can
+answer ([references/colours.md](references/colours.md)).
 
 ### 6. QA (mandatory)
 
@@ -183,6 +188,7 @@ own scope count against the app.
   checks, colours, git policy.
 - [references/building-assets.md](references/building-assets.md): new library assets (modules, wheels, cameras, motors,
   kit parts, accessories).
+- [references/colours.md](references/colours.md): photos, the colour list, finishes, bumpers and lettering, colour sheet, Unity.
 - [references/toolkit.md](references/toolkit.md): commands, what the pipeline does, every config knob, script catalogue.
 - [references/qa.md](references/qa.md): checks, reviewer brief, false positives, re-run diffs, per-object images.
 - [references/runs-and-delivery.md](references/runs-and-delivery.md): work layout, safe runs, templates, decisions,

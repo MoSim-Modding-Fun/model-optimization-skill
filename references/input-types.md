@@ -45,6 +45,10 @@ importer from an empty scene (`bpy.ops.wm.read_factory_settings(use_empty=True)`
 `MEM` (a 250 MB glb needed ~6 GB; say so), save compressed, then check the up axis and the floor. ~30–60 s per 100 MB.
 Set `save_version = 0` or check the output before rerunning, to avoid stray `.blend1` files. `"$TK/glb_import.py"` does
 all of this and prints the counts and the world bbox.
+- **A `.gltf` with external `.bin` buffers extracted on Windows can miss buffers**: files whose full path passes 260
+  characters (long SolidWorks part names) are silently not extracted, and the import stops on "Missing resource".
+  Check every `buffers[].uri` exists first; take the missing ones from the zip under short names next to a work copy
+  of the `.gltf` whose other URIs point back at the source folder (the source stays untouched).
 - **Time and memory follow the primitive count, not the file size.** Read the glb's JSON chunk first (a guarded
   `struct` + `json` read of the first chunk: nodes, meshes, accessors, primitives per mesh, materials, top meshes by tris).
   Onshape can write one primitive per B-rep face: a 680 MB glb with 271k primitives (8M tris) took 12 min at ~4.2 GB
@@ -129,11 +133,13 @@ work frame. Deliver in the source's orientation.
 Several million unique tris, or single meshes over ~1M: run Phase 1 before the pipeline.
 
 ```bash
-LOCK=1 MEM=6G guard.sh python3 "$TK/cleanup/run_phase1.py" "<dir>/<robot>.blend" [--cap 1000000] [--alone 500000]
+python3 "$TK/run.py" cleanup "<dir>/<robot>.blend" [--cap 1000000]        # several batches at once, sized to the free memory
+LOCK=1 MEM=6G guard.sh python3 "$TK/cleanup/run_phase1.py" "<dir>/<robot>.blend" [--cap 1000000] [--alone 500000]   # one by one, for little memory
 ```
 
 - `cleanup/plan.py` hashes local geometry + materials into unique units and packs them into batches of ≤ 1M unique
-  tris (a unit over 500k gets a batch alone). Each batch runs in its own Blender process on the latest checkpoint:
+  tris (a unit over 500k gets a batch alone). Each batch runs in its own Blender process (on the source when
+  they run side by side, joined at the end; one by one on the latest checkpoint):
   Merge by Distance at 0.01 mm (never above ~0.05 mm: thin parts collapse), Limited Dissolve ≤ 5° delimiting materials,
   no boundary dissolve, custom normals cleared; compressed checkpoint + `progress.json` (resumable); renders of the 5
   largest meshes; world bboxes unchanged.
@@ -142,6 +148,10 @@ LOCK=1 MEM=6G guard.sh python3 "$TK/cleanup/run_phase1.py" "<dir>/<robot>.blend"
 - Deliver `<name> - cleaned.blend` too, and report original → cleaned → simplified.
 - Uncompressed GB-size checkpoints written back to back pushed a RAM-starved machine into I/O wait: compress them.
 - A runner that deleted its own old checkpoints was blocked by the safety check: keep them, clean up at the end.
+- The runner's own free-RAM gate (3.5-4.5 GB + 2 GB) can block a small machine forever even though batches of
+  ~1M unique tris peak at 1.1-1.5 GB: `PHASE1_NEED_GB=1.5` lowers it; the guard's cap and RAM check still apply.
+- SolidWorks exports with every copy as its own node: 7.2M "unique" glTF tris were only 1.86M once Phase 1 hashed
+  identical geometry, and the whole cleanup took under a minute.
 
 ## 8. Merged sub-assemblies and fused vendor parts
 
@@ -150,6 +160,11 @@ LOCK=1 MEM=6G guard.sh python3 "$TK/cleanup/run_phase1.py" "<dir>/<robot>.blend"
   transform kept). Library fits on assemblies need the pieces.
 - **Vendor solids fused into one body** (a swerve turret or housing): split by connected islands only. Splitting by
   colour gives open shells that the lathe closes into pucks. What stays fused gets a Collapse chosen by render error.
+- **A whole vendor swerve module fused into one mesh** (SolidWorks: housing, wheel, turret, gears in one 55k-tri
+  body with 20 islands, motors separate): `EXPLODE` its part name, give each module empty its own group, and fit the
+  library module with `module_fit.py` (corners = frame corners, `frame_top_z` = rail top, `vendor` = the fused part's
+  name, `skip` the motors, `skip_target` the corner block and its screws). The library MK5n fitted at 0.05-0.09 mm
+  median; `place` replaced the pieces and kept the corner blocks.
 - **Gearbox + motor in one mesh**: `LIB_COMBOS` fits the motor to the best of the 6 largest islands and the gearbox to
   the rest.
 - **Motors exported as many loose pieces** (33 for one motor): group them by touching bounding boxes (union-find), not

@@ -15,6 +15,9 @@ How to organise the work on disk, run it safely, present decisions and deliver. 
 
 ## 1. Work folder layout
 
+`cache/` (finished parts and library fits, safe to delete), `photos/` with `sources.txt`, `colours.json` and `colour/` (colour
+sheets) are written by the newer tools; the rest:
+
 ```
 <robot folder>/
   <source>.blend / .glb / .step           never modified
@@ -41,7 +44,10 @@ delivery if space matters. Keep every helper script you write in `_work/` with a
 
 - **Every process through the guard**: `"$S/bl.sh" <blender args>` (lock, 4 GB cap, 8 threads by default),
   `LOCK=0 MEM=2G "$S/guard.sh" python3 helper.py ...` for helpers. Never `blender` directly, not even a 2-second check.
-- **A whole chain under ONE guarded call**: `LOCK=1 MEM=5G "$S/guard.sh" bash _work/run.sh runN`. Each separately
+- **Runs go through `run.py`** (toolkit.md §1). It takes the lock and a memory cap itself and starts as many Blenders as fit
+  in the memory that is free (at most `max_job_gb` in the config, 16 by default), so call it directly: inside `guard.sh` it
+  would wait for its own lock.
+- **Any other chain under ONE guarded call**: `LOCK=1 MEM=5G "$S/guard.sh" bash _work/run.sh runN`. Each separately
   guarded step waits in the shared queue again (the lock is not first-come-first-served), and a guarded script started
   inside a guarded batch waits forever for the lock its parent holds. Short steps (renders, implode, small checks) can
   run `LOCK=0` under the RAM gate.
@@ -79,6 +85,9 @@ delivery if space matters. Keep every helper script you write in `_work/` with a
 
 ## 3. A run script and an assemble script
 
+Most robots need no run script any more: `run.py` runs the chain, and robot-specific work goes into `steps.json`, `post.py`,
+`colours.json`, `assemble.py` and `patch.py` in `_work/`. Write one only for an order `run.py` cannot do:
+
 ```bash
 #!/bin/bash
 # _work/run.sh <run>: pipeline -> post steps -> run.done. Run it as: LOCK=1 MEM=5G guard.sh bash _work/run.sh run3
@@ -99,9 +108,8 @@ date > "$O/run.done"
 
 Chain with `&&`: a killed pipeline otherwise lets later steps run on stale files and write `run.done`.
 
-Multi-piece library fits cost ~40 s each (48 PCA/ICP starts on the joined point cloud): 28 of them (motors, encoders,
-cameras, electronics) were most of a 27-minute pipeline, and twice that while another session trained a model on most
-cores. Batch the fixes of one QA pass into the next run, and stop a run that a pending fix will redo anyway.
+Library fits are the slow part of a first run (8-30 s each); each shape is fitted once and kept in `_work/cache/fits`. Batch the
+fixes of one QA pass into the next run, and stop a run that a pending fix will redo anyway.
 
 The assemble script (deliverable + review folder):
 1. Back up an existing deliverable to `_work/simplified_backup_MMDD_HHMM.blend`, and refuse to continue if it changed

@@ -58,7 +58,7 @@ def parse(argv):
          "threads": os.environ.get("THREADS", "8"), "slots": int(os.environ.get("SLOTS", "1")),
          "lock_name": os.environ.get("LOCK_NAME", "heavy"), "timeout": float(os.environ.get("TIMEOUT", "0")),
          # stricter only: a lower floor or a higher swap ceiling than the defaults is ignored
-         "min_free": max(15.0, float(os.environ.get("MIN_FREE", "15"))),
+         "min_free": max(15.0, float(os.environ.get("MIN_FREE", "15"))),  # above the watchdog's 10 %, or a job that fills its cap is killed
          "max_swap": min(40.0, float(os.environ.get("MAX_SWAP", "40"))),
          "yield_to": os.environ.get("YIELD_TO") or None, "yield_min_mb": float(os.environ.get("YIELD_MIN_MB", "500"))}
     if os.environ.get("LOCK") in ("0", "1"):

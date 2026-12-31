@@ -6,10 +6,13 @@
 #   then:   python3 object_compose.py <out dir> <final dir>
 # The before pass fits the frames (all vertices of the CAD part projected per view) and writes <out dir>/shots.json;
 # the after pass reuses them. Views: two opposite isometric directions (every face seen at least obliquely).
+# After the colour step (colour.py) the after pass shows clear finishes see-through and writes each part's finish names to
+# meta.json for the labels; CAD colours (names made of numbers) are left out of them.
+# SIMPLIFY_SHARD=k/n renders every nth part and writes shots.<k>.json / meta.<k>.json (run.py joins them).
 import bpy, sys, os, json, re, math
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import robots
+import robots, partscene
 cfg = robots.load()
 from mathutils import Vector
 a = sys.argv[sys.argv.index("--") + 1:]
@@ -20,26 +23,31 @@ MM_PER_PX, MAX_PX = 0.15e-3, 3200  # long parts get more pixels (a 4 mm channel 
 PAD = 1.08
 VIEWS = [Vector((1.0, -1.3, 0.9)).normalized(), Vector((-1.0, 1.3, -0.9)).normalized()]
 os.makedirs(os.path.join(OUT, "renders"), exist_ok=True)
-sc = bpy.context.scene
+src = bpy.context.scene
+ps = partscene.PartScene(src); sc = ps.scene
+K, N = partscene.shard()
+TAG = f".{K}" if N > 1 else ""
 sc.render.engine = 'BLENDER_WORKBENCH'; sc.render.film_transparent = True
 sh = sc.display.shading
 sh.light = 'STUDIO'; sh.color_type = 'MATERIAL'; sh.show_cavity = False; sh.show_object_outline = False
 sh.show_specular_highlight = True
 sh.show_backface_culling = mode == "after"  # the game look (Unity culls back faces); CAD normals are unreliable
 sc.display.render_aa = '8'; sc.view_settings.view_transform = 'Standard'
+CADCOL = re.compile(r"^\d\.\d+_\d\.\d+_")
 for m in bpy.data.materials:
     if m.node_tree:
         for n in m.node_tree.nodes:
             if n.bl_idname == 'ShaderNodeBsdfPrincipled' and not n.inputs['Base Color'].is_linked:
-                m.diffuse_color = (*n.inputs['Base Color'].default_value[:3], 1)
+                al = n.inputs['Alpha'].default_value if mode == "after" and not CADCOL.match(m.name) else 1
+                m.diffuse_color = (*n.inputs['Base Color'].default_value[:3], max(al, 0.35))
     m.metallic = 0.0; m.roughness = 0.5  # render-only, as render_pairs.py (metallic 1.0 renders near-black)
 cam = bpy.data.cameras.new("os"); co = bpy.data.objects.new("os", cam); sc.collection.objects.link(co); sc.camera = co
 cam.type = 'ORTHO'
-meshes = [o for o in sc.objects if o.type == 'MESH']
+meshes = ps.meshes
 for c in bpy.data.collections:
     c.hide_render = False
 order = json.load(open(os.path.join(QA, "pairs_order.json")))
-SJ = os.path.join(OUT, "shots.json")
+SJ = os.path.join(OUT, f"shots{TAG}.json")
 
 
 def basis(d):
@@ -56,9 +64,11 @@ if mode == "before":
             me.set_sharp_from_angle(angle=math.radians(30))
     shots = []
     for i, e in enumerate(order):
+        if i % N != K:
+            continue
         P = []
         for n in e["before"]:
-            o = sc.objects[n]
+            o = src.objects[n]
             if not len(o.data.vertices):  # an exploded parent left empty (its pieces have their own entries)
                 continue
             v = np.empty(len(o.data.vertices) * 3); o.data.vertices.foreach_get("co", v); v = v.reshape(-1, 3)
@@ -86,16 +96,14 @@ if mode == "before":
     json.dump(shots, open(SJ, "w"))
 else:
     shots = json.load(open(SJ))
-dg = bpy.context.evaluated_depsgraph_get()
 meta = []
 for s in shots:
     e = order[s["i"]]
     assert s["key"] == e["key"]
     show = set(e[mode])
     if mode == "after":  # exploded pieces were joined back into their object by implode.py
-        show = {n if n in sc.objects else re.sub(r"~\d+$", "", n) for n in show}
-    for o in meshes:
-        o.hide_render = o.name not in show
+        show = {n if n in src.objects else re.sub(r"~\d+$", "", n) for n in show}
+    ps.show([src.objects[n] for n in sorted(show) if n in src.objects])
     for k, (d, f) in enumerate(zip(VIEWS, s["frames"])):
         q, _, _ = basis(d)
         sc.render.resolution_x, sc.render.resolution_y = f["res"]
@@ -104,12 +112,18 @@ for s in shots:
         sc.render.filepath = os.path.join(OUT, "renders", f"{s['i']:03d}_{mode}_{k + 1}.png")
         bpy.ops.render.render(write_still=True)
     if mode == "after":
-        tris, review, asset, copies = 0, set(), None, e["count"]
+        dg = bpy.context.evaluated_depsgraph_get()
+        tris, review, asset, copies, fin = 0, set(), None, e["count"], {}
         for n in show:
-            o = sc.objects.get(n)
+            o = src.objects.get(n)
             if not o:
                 continue
-            ev = o.evaluated_get(dg); m = ev.to_mesh(); tris += sum(len(p.vertices) - 2 for p in m.polygons); ev.to_mesh_clear()
+            ev = o.evaluated_get(dg); m = ev.to_mesh(); tris += sum(len(p.vertices) - 2 for p in m.polygons)
+            names = [q.material.name if q.material else "" for q in o.material_slots]
+            for p in m.polygons:
+                if p.material_index < len(names) and names[p.material_index] and not CADCOL.match(names[p.material_index]):
+                    fin[names[p.material_index]] = fin.get(names[p.material_index], 0) + p.area
+            ev.to_mesh_clear()
             review |= {c.name for c in o.users_collection if c.name.startswith("REVIEW")}
             if n.endswith("[library]"):  # one pair per module asset: count its placed copies (they share the mesh)
                 copies = sum(1 for x in meshes if x.data == o.data)
@@ -121,7 +135,7 @@ for s in shots:
                 asset = spec[1]
         meta.append({"i": s["i"], "key": e["key"], "part": e["part"], "method": e["method"], "count": copies,
                      "tris_before": e["tris_before"], "tris_after": tris, "review": sorted(review), "asset": asset,
-                     "objects": sorted(show)})
+                     "objects": sorted(show), "finishes": sorted(fin, key=fin.get, reverse=True)})
     print("SHOT", s["i"], mode, e["part"], flush=True)
 if mode == "after":
-    json.dump(meta, open(os.path.join(OUT, "meta.json"), "w"), indent=1)
+    json.dump(meta, open(os.path.join(OUT, f"meta{TAG}.json"), "w"), indent=1)

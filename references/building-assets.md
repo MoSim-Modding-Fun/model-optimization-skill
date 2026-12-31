@@ -137,6 +137,29 @@ Three starting points:
   screws, pins, bearings, connectors and ports left out (a connector pocket as a plain inset). Battery = loft of ONE
   outline with rounded edges; every ring with the same vertex count (separately resampled rings twisted). Wavy loft
   surfaces need a lower final dissolve angle (`DISSOLVE_DEG_PARTS` ~0.5°).
+- **A motor with no library match, from one fused CAD mesh** (`neo2_asset.py`, NEO 2.0; its finished asset and the one of
+  `wtbe_asset.py` are not in the shared library as of 2026-12-30, so look before you write a `LIB_RULES` line for them): find the motor axis as the normal of
+  the biggest flat-face cluster (a PCA extract frame of a round motor came out 16° tilted), the centre by a circle fit
+  of the shaft wall; then a hand-built lathe from per-height envelope radii (median of 12 sector maxima, so connectors
+  and flange flats don't count), the flange as ONE prism of the exact CAD section's polar envelope (holes filled,
+  flats and edge slots kept), the boss with its bearing face, a hex shaft, connector and lead stubs as oriented
+  boxes / 6-gon prisms by colour. ~400 tris. The silhouette tracer (`elec_asset_lib.outline`) jumped to an inner
+  boundary at a pinch point and made an inside-out flange; sample-based polar maxima were lumpy: use exact section
+  segments resampled every 0.1 mm. Filling the recess under a flange (around the leads) shows no visible difference and
+  saves ~85 tris.
+- **Check a new asset's placement in the robot exactly**, not only by fit error: the pipeline's ICP placed a new motor
+  rolled 15° about its axis and a near-symmetric encoder turned end to end (both with fit errors of 1.5 mm, as good as
+  other library swaps). An asset built from the robot's own CAD carries that CAD in its HP collection: ICP of the HP copy
+  onto the CAD part from several seeds (flips x roll steps) converges to 0.000 mm only in the true pose; patch
+  `exact @ inverse(lib_matrix)` into the phase3 file and rerun QA (`_work/exactfit.py`, `exactpatch.py` in the job).
+  The pipeline now does this itself with the opt-in `LIB_EXACT_FIT` (or `SIMPLIFY_LIB_EXACT_FIT=1`): it only helps when
+  the HP copy IS this CAD (an HP of vendor CAD or another robot's part misses by 0.5–9 mm and the ICP fit stays).
+  `libcheck.py` flagged both by colour centroids.
+- Blender's bundled numpy returned NaN from `np.linalg.svd` on an (11k, 2) array: take principal axes with
+  `np.linalg.eigh(np.cov(...))` instead.
+- Procedural encoder with a thin lip around a counterbore (`wtbe_asset.py`): the polygon outline's chords cut up to
+  `tol` inside the true rim, so a counterbore at the CAD radius broke through as notches along the edge; clamp the
+  counterbore radius to the outline's closest edge minus ~0.35 mm.
 - A round signal light or similar small part: weld, axis by revolve score, `build.build_revolve(..., nseg=12,
   remodel=True)`, colours mapped to finishes, canonical frame (Z up, origin at the mount plane).
 - A second model of an existing part gets its own asset at the existing one's fidelity.
